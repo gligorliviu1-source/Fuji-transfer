@@ -65,16 +65,29 @@ class GalleryFilteringTests {
         assertEquals(listOf(1u, 2u), GalleryFilterLogic.resolveHandles(sample, selected, PairImportChoice.BOTH))
     }
 
-    @Test
+        @Test
     fun `groups gallery items into date sections and formats speed and eta`() {
-        val sections = groupByDateSection(sample)
-        assertEquals(2, sections.size)
-        assertEquals(listOf("DSCF0001"), sections[0].second.map { it.group.baseName })
-        assertEquals("2026-12-08", sections[1].first)
+        val dec9 = Calendar.getInstance().apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 9, 12, 0, 0)
+        }.timeInMillis
+        val relSections = groupByDateSection(sample, nowMillis = dec9)
+        assertEquals(2, relSections.size)
+        assertEquals("Today", relSections[0].first)
+        assertEquals("Yesterday", relSections[1].first)
+        assertEquals(listOf("DSCF0001"), relSections[0].second.map { it.group.baseName })
+
+        val dec15 = Calendar.getInstance().apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 15, 12, 0, 0)
+        }.timeInMillis
+        val absSections = groupByDateSection(sample, nowMillis = dec15)
+        assertEquals("2026-12-09", absSections[0].first)
+        assertEquals("2026-12-08", absSections[1].first)
 
         assertEquals("10.0 MB/s", formatSpeed(10L * 1024L * 1024L))
         assertEquals("500 KB/s", formatSpeed(500L * 1024L))
         assertEquals("45s", formatEta(45))
         assertEquals("2m 10s", formatEta(130))
     }
-}
+ }
