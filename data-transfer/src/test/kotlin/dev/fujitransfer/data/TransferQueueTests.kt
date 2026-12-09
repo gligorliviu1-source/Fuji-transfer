@@ -87,15 +87,16 @@ class TransferQueueTests {
 
         repo.connectUsb("usb:test", "X-T30 III", FujiUsbSession(camera.openUsbTransport()))
 
-        // Wait for Ready + hydrated groups
-        var attempts = 0
-        while (repo.frameGroups.value.isEmpty() && attempts < 100) {
-            delay(20)
-            attempts++
-        }
-        val groups = repo.frameGroups.value
-        assertEquals(1, groups.size)
-        assertTrue(groups[0].group.hasPair)
+     // Wait for Ready + both paired items hydrated
+     var attempts = 0
+     while (repo.frameGroups.value.none { it.group.hasPair } && attempts < 200) {
+         delay(25)
+         attempts++
+     }
+     val groups = repo.frameGroups.value
+     assertEquals(1, groups.size, "conn=${repo.connectionState.value} groups=$groups")
+     assertTrue(groups[0].group.hasPair, "Expected paired JPG+RAF, got $groups")
+
         assertEquals(FilmSimulation.CLASSIC_CHROME, groups[0].filmSimulation)
 
         val enqueued = repo.enqueue(listOf(1u, 2u))
