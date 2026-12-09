@@ -33,7 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.fujitransfer.core.protocol.ble.BleProfileKind
+import dev.fujitransfer.core.protocol.ble.BleAdvertisement
 import dev.fujitransfer.data.ConnectionState
 
 @Composable
@@ -114,10 +114,10 @@ fun HomeScreen(
                 Text("Discovered Cameras", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
             items(discovered, key = { it.address }) { cam ->
-                val profileLabel = when (cam.advertisement?.profileKind) {
-                    BleProfileKind.SECURE -> "Secure BLE (1.30+)"
-                    BleProfileKind.BASIC -> if (cam.advertisement.isStandby) "Basic BLE (Standby)" else "Basic BLE"
-                    null -> "Fujifilm BLE"
+val profileLabel = when (val adv = cam.advertisement) {
+    is BleAdvertisement.Secure -> "Secure BLE (1.30+)"
+    is BleAdvertisement.Basic -> if (adv.isStandby) "Basic BLE (Standby)" else "Basic BLE"
+    null -> "Fujifilm BLE"
                 }
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
