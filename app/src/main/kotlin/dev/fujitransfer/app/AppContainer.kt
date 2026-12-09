@@ -7,6 +7,7 @@ import dev.fujitransfer.data.FujiTransferRepository
 import dev.fujitransfer.data.db.FujiTransferDatabase
 import dev.fujitransfer.data.diagnostics.RedactedDiagnostics
 import dev.fujitransfer.data.media.AndroidMediaPublisher
+import dev.fujitransfer.data.prefs.UserPreferencesStore
 import dev.fujitransfer.data.transport.AndroidBleScanner
 import dev.fujitransfer.data.transport.AndroidWifiConnector
 import dev.fujitransfer.feature.FujiTransferViewModel
@@ -26,6 +27,7 @@ class AppContainer(context: Context) {
     val mediaPublisher = AndroidMediaPublisher(appContext)
     val bleScanner = AndroidBleScanner(appContext)
     val wifiConnector = AndroidWifiConnector(appContext)
+    val prefsStore = UserPreferencesStore(appContext)
 
     val repository = FujiTransferRepository(
         db = database,
@@ -41,5 +43,6 @@ class AppContainer(context: Context) {
         wifiConnector = wifiConnector,
         mediaCache = mediaCache,
         diagnostics = diagnostics,
+        prefsStore = prefsStore,
     )
 }

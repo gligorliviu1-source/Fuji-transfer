@@ -3,8 +3,11 @@ package dev.fujitransfer.core.protocol
 import dev.fujitransfer.core.protocol.error.FailureReason
 import dev.fujitransfer.core.protocol.error.ProtocolFailure
 import dev.fujitransfer.core.protocol.metadata.FilmSimulation
+import dev.fujitransfer.core.protocol.ptp.CameraWifiNetwork
 import dev.fujitransfer.core.protocol.ptp.FujiUsbSession
+import dev.fujitransfer.core.protocol.ptp.FujiWifiDirectLink
 import dev.fujitransfer.core.protocol.ptp.FujiWifiSession
+import dev.fujitransfer.core.protocol.ptp.PtpByteTransport
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -106,6 +109,48 @@ class WifiAndUsbSessionTests {
 
             val movData = session.partialObject(2u, 0L, movBytes.size)
             assertContentEquals(movBytes, movData)
+        }
+        assertTrue(camera.sessionClosed)
+    }
+
+    @Test
+    fun `usb session enumerates dual storage slots separately`() = runTest {
+        val slot1 = 0x0001_0001u
+        val slot2 = 0x0002_0001u
+        val jpg = FakeMediaFactory.minimalJpeg()
+        val raf = FakeMediaFactory.minimalRaf(jpg)
+        val camera = FakeFujiCamera(
+            media = mutableListOf(
+                FakeMediaItem(1u, "DSCF0001.JPG", jpg, storageId = slot1),
+                FakeMediaItem(2u, "DSCF0001.RAF", raf, storageId = slot2),
+            ),
+            storageIds = listOf(slot1, slot2),
+        )
+        val session = FujiUsbSession(camera.openUsbTransport())
+        session.useSession {
+            assertEquals(listOf(slot1, slot2), session.storageIds)
+            val handles = session.listHandles()
+            assertEquals(listOf(1u, 2u), handles)
+            assertEquals(slot1, session.handleStorageMap[1u])
+            assertEquals(slot2, session.handleStorageMap[2u])
+        }
+    }
+
+    @Test
+    fun `direct wifi link connects without BLE workflow`() = runTest {
+        val jpg = FakeMediaFactory.minimalJpeg()
+        val camera = FakeFujiCamera(media = mutableListOf(FakeMediaItem(7u, "DSCF0007.JPG", jpg)))
+        val directLink = FujiWifiDirectLink(
+            openDirectNetwork = {
+                object : CameraWifiNetwork {
+                    override suspend fun openSocket(host: String, port: Int, timeoutMs: Int): PtpByteTransport =
+                        camera.openWifiTransport()
+                    override fun close() {}
+                }
+            },
+        )
+        directLink.useSession { session ->
+            assertEquals(listOf(7u), session.listHandles())
         }
         assertTrue(camera.sessionClosed)
     }

@@ -2,6 +2,7 @@ package dev.fujitransfer.core.protocol.metadata
 
 import dev.fujitransfer.core.protocol.ptp.MediaKind
 import dev.fujitransfer.core.protocol.ptp.PtpObjectInfo
+import java.util.Locale
 
 enum class FilmSimulation(val displayName: String) {
     PROVIA("Provia"),
@@ -62,6 +63,16 @@ enum class FilmSimulation(val displayName: String) {
 data class FujiExifSummary(
     val captureDateTime: String? = null,
     val filmSimulation: FilmSimulation = FilmSimulation.UNKNOWN,
+    val cameraModel: String? = null,
+    val iso: Int? = null,
+    val fNumber: Double? = null,
+    val exposureTimeLabel: String? = null,
+    val focalLengthMm: Double? = null,
+    val dynamicRange: String? = null,
+    val highlightTone: String? = null,
+    val shadowTone: String? = null,
+    val colorChrome: String? = null,
+    val sharpness: String? = null,
 )
 
 /**
@@ -115,20 +126,42 @@ object FujiMakerNoteParser {
 
         var exifIfdRel: Int? = null
         var dateTime: String? = null
+        var cameraModel: String? = null
         visitIfd(bytes, start + ifd0Rel, end, littleEndian) { tag, type, count, valueOffset ->
             when (tag) {
                 0x8769 -> exifIfdRel = valueOffset
+                0x0110 -> if (cameraModel == null && type == 2) {
+                    cameraModel = readAscii(bytes, start, end, count, valueOffset, littleEndian)
+                }
                 0x0132 -> if (dateTime == null && type == 2) {
                     dateTime = readAscii(bytes, start, end, count, valueOffset, littleEndian)
                 }
             }
         }
 
-        val exifOff = exifIfdRel?.let { start + it } ?: return FujiExifSummary(captureDateTime = dateTime)
+        val exifOff = exifIfdRel?.let { start + it }
+            ?: return FujiExifSummary(captureDateTime = dateTime, cameraModel = cameraModel)
         var dateOriginal: String? = null
         var makerNoteRange: IntRange? = null
+        var iso: Int? = null
+        var fNumber: Double? = null
+        var exposureLabel: String? = null
+        var focalLength: Double? = null
+
         visitIfd(bytes, exifOff, end, littleEndian) { tag, type, count, valueOffset ->
             when (tag) {
+                0x829A -> if (type == 5 && count == 1) {
+                    exposureLabel = readExposureTime(bytes, start, end, valueOffset, littleEndian)
+                }
+                0x829D -> if (type == 5 && count == 1) {
+                    fNumber = readRational(bytes, start, end, valueOffset, littleEndian)
+                }
+                0x8827 -> if (type == 3 && count >= 1) {
+                    iso = valueOffset and 0xFFFF
+                }
+                0x920A -> if (type == 5 && count == 1) {
+                    focalLength = readRational(bytes, start, end, valueOffset, littleEndian)
+                }
                 0x9003 -> if (type == 2) {
                     dateOriginal = readAscii(bytes, start, end, count, valueOffset, littleEndian)
                 }
@@ -138,34 +171,138 @@ object FujiMakerNoteParser {
             }
         }
 
-        val filmSim = makerNoteRange?.let { parseFujiMakerNote(bytes, it.first, it.last + 1) }
-            ?: FilmSimulation.UNKNOWN
+        val mn = makerNoteRange?.let { parseFujiMakerNote(bytes, it.first, it.last + 1) }
+            ?: MakerNoteDetails()
 
         return FujiExifSummary(
             captureDateTime = dateOriginal ?: dateTime,
-            filmSimulation = filmSim,
+            filmSimulation = mn.filmSimulation,
+            cameraModel = cameraModel,
+            iso = iso,
+            fNumber = fNumber,
+            exposureTimeLabel = exposureLabel,
+            focalLengthMm = focalLength,
+            dynamicRange = mn.dynamicRange,
+            highlightTone = mn.highlightTone,
+            shadowTone = mn.shadowTone,
+            colorChrome = mn.colorChrome,
+            sharpness = mn.sharpness,
         )
     }
 
-    private fun parseFujiMakerNote(bytes: ByteArray, mnStart: Int, mnEnd: Int): FilmSimulation {
-        if (mnStart + 12 > mnEnd) return FilmSimulation.UNKNOWN
+    private data class MakerNoteDetails(
+        val filmSimulation: FilmSimulation = FilmSimulation.UNKNOWN,
+        val dynamicRange: String? = null,
+        val highlightTone: String? = null,
+        val shadowTone: String? = null,
+        val colorChrome: String? = null,
+        val sharpness: String? = null,
+    )
+
+    private fun parseFujiMakerNote(bytes: ByteArray, mnStart: Int, mnEnd: Int): MakerNoteDetails {
+        if (mnStart + 12 > mnEnd) return MakerNoteDetails()
         val magic = String(bytes, mnStart, 8, Charsets.US_ASCII)
-        if (magic != "FUJIFILM") return FilmSimulation.UNKNOWN
+        if (magic != "FUJIFILM") return MakerNoteDetails()
         val ifdRel = u32(bytes, mnStart + 8, littleEndian = true)
-        if (ifdRel < 12 || mnStart + ifdRel + 2 > mnEnd) return FilmSimulation.UNKNOWN
+        if (ifdRel < 12 || mnStart + ifdRel + 2 > mnEnd) return MakerNoteDetails()
 
         var filmMode: Int? = null
         var saturation: Int? = null
+        var drValue: Int? = null
+        var highlightVal: Int? = null
+        var shadowVal: Int? = null
+        var colorChromeVal: Int? = null
+        var sharpnessVal: Int? = null
+
         visitIfd(bytes, mnStart + ifdRel, mnEnd, littleEndian = true) { tag, type, count, rawVal ->
             if (type == 3 && count == 1) {
                 val shortVal = rawVal and 0xFFFF
                 when (tag) {
-                    0x1401 -> filmMode = shortVal
+                    0x1001 -> sharpnessVal = shortVal
                     0x1003 -> saturation = shortVal
+                    0x1040 -> shadowVal = shortVal
+                    0x1041 -> highlightVal = shortVal
+                    0x1048 -> colorChromeVal = shortVal
+                    0x1401 -> filmMode = shortVal
+                    0x1402 -> drValue = shortVal
                 }
             }
         }
-        return FilmSimulation.fromMakerNote(filmMode, saturation)
+
+        return MakerNoteDetails(
+            filmSimulation = FilmSimulation.fromMakerNote(filmMode, saturation),
+            dynamicRange = when (drValue) {
+                1 -> "DR100"
+                2 -> "DR200"
+                4 -> "DR400"
+                else -> null
+            },
+            highlightTone = decodeFujiSignedTone(highlightVal),
+            shadowTone = decodeFujiSignedTone(shadowVal),
+            colorChrome = when (colorChromeVal) {
+                0 -> "Off"
+                32 -> "Weak"
+                64 -> "Strong"
+                else -> null
+            },
+            sharpness = when (sharpnessVal) {
+                1 -> "-4"
+                2 -> "-3"
+                3 -> "0"
+                4 -> "+3"
+                5 -> "+4"
+                0x82 -> "-1"
+                0x84 -> "+1"
+                0x80 -> "-2"
+                0x86 -> "+2"
+                else -> null
+            },
+        )
+    }
+
+    private fun decodeFujiSignedTone(raw: Int?): String? {
+        raw ?: return null
+        val signed = raw.toShort().toInt()
+        // Fujifilm encodes 0.5-step tone offsets as -64..-16 (soft) or +16..+64 (hard), or small integers
+        return when (signed) {
+            0 -> "0"
+            -16 -> "-1"
+            -32 -> "-2"
+            16 -> "+1"
+            32 -> "+2"
+            48 -> "+3"
+            64 -> "+4"
+            else -> if (signed in -4..4) {
+                if (signed > 0) "+$signed" else signed.toString()
+            } else {
+                val steps = signed / 16.0
+                if (steps > 0) "+$steps" else "$steps"
+            }
+        }
+    }
+
+    private fun readRational(bytes: ByteArray, tiffStart: Int, tiffEnd: Int, offset: Int, le: Boolean): Double? {
+        val pos = tiffStart + offset
+        if (pos < tiffStart || pos + 8 > tiffEnd) return null
+        val num = u32(bytes, pos, le).toLong() and 0xFFFF_FFFFL
+        val den = u32(bytes, pos + 4, le).toLong() and 0xFFFF_FFFFL
+        if (den == 0L) return null
+        return num.toDouble() / den.toDouble()
+    }
+
+    private fun readExposureTime(bytes: ByteArray, tiffStart: Int, tiffEnd: Int, offset: Int, le: Boolean): String? {
+        val pos = tiffStart + offset
+        if (pos < tiffStart || pos + 8 > tiffEnd) return null
+        val num = u32(bytes, pos, le).toLong() and 0xFFFF_FFFFL
+        val den = u32(bytes, pos + 4, le).toLong() and 0xFFFF_FFFFL
+        if (num == 0L || den == 0L) return null
+        return if (num >= den) {
+            val sec = num.toDouble() / den.toDouble()
+            if (sec == sec.toLong().toDouble()) "${sec.toLong()}s" else "${"%.1f".format(Locale.US, sec)}s"
+        } else {
+            val reciprocal = kotlin.math.round(den.toDouble() / num.toDouble()).toLong()
+            "1/${reciprocal}s"
+        }
     }
 
     private inline fun visitIfd(
@@ -211,11 +348,11 @@ object FujiMakerNoteParser {
         ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
     private fun u16(b: ByteArray, off: Int, littleEndian: Boolean): Int =
-    if (littleEndian) ((b[off].toInt() and 0xFF)) or ((b[off + 1].toInt() and 0xFF) shl 8)
-    else ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+        if (littleEndian) ((b[off].toInt() and 0xFF)) or ((b[off + 1].toInt() and 0xFF) shl 8)
+        else ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
     private fun u32(b: ByteArray, off: Int, littleEndian: Boolean): Int =
-    if (littleEndian) {
+        if (littleEndian) {
             (b[off].toInt() and 0xFF) or
                 ((b[off + 1].toInt() and 0xFF) shl 8) or
                 ((b[off + 2].toInt() and 0xFF) shl 16) or

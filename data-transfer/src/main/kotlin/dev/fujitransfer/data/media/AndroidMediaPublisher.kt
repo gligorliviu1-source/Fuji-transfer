@@ -20,24 +20,24 @@ class AndroidMediaPublisher(private val context: Context) : MediaPublisher {
         return StatFs(dir.absolutePath).availableBytes
     }
 
-    override suspend fun publish(partFile: File, filename: String, kind: MediaKind): String =
+    override suspend fun publish(
+        partFile: File,
+        filename: String,
+        kind: MediaKind,
+        publishContext: PublishContext,
+    ): String =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val (collection, fallbackCollection, relativePath) = when (kind) {
                 MediaKind.MOV, MediaKind.MP4 -> Triple(
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
                     MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    "${Environment.DIRECTORY_MOVIES}/FujiTransfer",
+                    MediaSubfolderFormatter.relativePath(Environment.DIRECTORY_MOVIES, publishContext),
                 )
-                MediaKind.RAF -> Triple(
+                MediaKind.RAF, MediaKind.JPEG, MediaKind.HEIF -> Triple(
                     MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
                     MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    "${Environment.DIRECTORY_DCIM}/FujiTransfer",
-                )
-                MediaKind.JPEG, MediaKind.HEIF -> Triple(
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    "${Environment.DIRECTORY_DCIM}/FujiTransfer",
+                    MediaSubfolderFormatter.relativePath(Environment.DIRECTORY_DCIM, publishContext),
                 )
             }
 
@@ -51,7 +51,10 @@ class AndroidMediaPublisher(private val context: Context) : MediaPublisher {
             val uri: Uri = runCatching { resolver.insert(collection, values) }.getOrNull()
                 ?: runCatching {
                     val downloadValues = ContentValues(values).apply {
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/FujiTransfer")
+                        put(
+                            MediaStore.MediaColumns.RELATIVE_PATH,
+                            MediaSubfolderFormatter.relativePath(Environment.DIRECTORY_DOWNLOADS, publishContext),
+                        )
                     }
                     resolver.insert(fallbackCollection, downloadValues)
                 }.getOrNull()

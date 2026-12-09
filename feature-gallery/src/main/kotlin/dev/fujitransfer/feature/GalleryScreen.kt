@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -70,6 +71,8 @@ fun GalleryScreen(
     val selected by viewModel.selectedBaseNames.collectAsState()
     val filter by viewModel.filterState.collectAsState()
     val filmSims by viewModel.availableFilmSimulations.collectAsState()
+    val storageIds by viewModel.storageIds.collectAsState()
+    val dates by viewModel.availableDates.collectAsState()
     val importChoice by viewModel.importChoice.collectAsState()
 
     Scaffold(
@@ -136,6 +139,11 @@ fun GalleryScreen(
                 IconButton(onClick = { viewModel.selectAllVisibleUnimported() }) {
                     Icon(Icons.Default.SelectAll, contentDescription = "Select all unimported")
                 }
+                if (dates.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.selectLatestDateUnimported() }) {
+                        Icon(Icons.Default.Today, contentDescription = "Select latest shoot date")
+                    }
+                }
                 FilterChip(
                     selected = filter.unimportedOnly,
                     onClick = { viewModel.setUnimportedOnly(!filter.unimportedOnly) },
@@ -146,6 +154,26 @@ fun GalleryScreen(
                     onClick = { viewModel.setRawOnly(!filter.rawOnly) },
                     label = { Text("Has RAF") },
                 )
+                if (storageIds.size > 1) {
+                    storageIds.forEachIndexed { idx, slotId ->
+                        FilterChip(
+                            selected = filter.storageId == slotId,
+                            onClick = {
+                                viewModel.setStorageIdFilter(if (filter.storageId == slotId) null else slotId)
+                            },
+                            label = { Text("Slot ${idx + 1}") },
+                        )
+                    }
+                }
+                for (date in dates.take(5)) {
+                    FilterChip(
+                        selected = filter.dateFolder == date,
+                        onClick = {
+                            viewModel.setDateFilter(if (filter.dateFolder == date) null else date)
+                        },
+                        label = { Text(date) },
+                    )
+                }
                 for (sim in filmSims) {
                     FilterChip(
                         selected = filter.filmSimulation == sim,
@@ -168,6 +196,7 @@ fun GalleryScreen(
                     GalleryGroupTile(
                         item = item,
                         selected = item.group.baseName in selected,
+                        onVisible = { viewModel.prioritizeHandle(item.group.primary.handle) },
                         loadThumbnail = { viewModel.loadThumbnail(item.group.primary.handle) },
                         onClick = {
                             if (selected.isNotEmpty()) viewModel.toggleSelect(item.group.baseName)
@@ -186,6 +215,7 @@ fun GalleryScreen(
 private fun GalleryGroupTile(
     item: FrameGroupItem,
     selected: Boolean,
+    onVisible: () -> Unit,
     loadThumbnail: suspend () -> ByteArray?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -193,6 +223,7 @@ private fun GalleryGroupTile(
     var bitmap by remember(item.group.primary.handle) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(item.group.primary.handle) {
+        onVisible()
         val bytes = loadThumbnail()
         if (bytes != null) {
             bitmap = withContext(Dispatchers.Default) {

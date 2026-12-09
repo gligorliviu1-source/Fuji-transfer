@@ -15,6 +15,12 @@ import dev.fujitransfer.data.db.CameraProfileEntity
 import dev.fujitransfer.data.db.TransferJobEntity
 import dev.fujitransfer.data.db.TransferJobStatus
 import dev.fujitransfer.data.diagnostics.RedactedDiagnostics
+import dev.fujitransfer.data.media.MediaSubfolderFormatter
+import dev.fujitransfer.data.prefs.AppPreferences
+import dev.fujitransfer.data.prefs.DefaultPairChoice
+import dev.fujitransfer.data.prefs.SubfolderMode
+import dev.fujitransfer.data.prefs.ThemeMode
+import dev.fujitransfer.data.prefs.UserPreferencesStore
 import dev.fujitransfer.data.transport.AndroidBleScanner
 import dev.fujitransfer.data.transport.AndroidWifiConnector
 import dev.fujitransfer.data.transport.DiscoveredFujiBleCamera
@@ -38,6 +44,8 @@ data class GalleryFilterState(
     val unimportedOnly: Boolean = false,
     val rawOnly: Boolean = false,
     val filmSimulation: FilmSimulation? = null,
+    val storageId: UInt? = null,
+    val dateFolder: String? = null,
 )
 
 object GalleryFilterLogic {
@@ -45,6 +53,10 @@ object GalleryFilterLogic {
         groups.filter { item ->
             if (filter.rawOnly && item.group.raw == null) return@filter false
             if (filter.filmSimulation != null && item.filmSimulation != filter.filmSimulation) return@filter false
+            if (filter.storageId != null && item.storageId != filter.storageId) return@filter false
+            if (filter.dateFolder != null &&
+                MediaSubfolderFormatter.extractDateFolder(item.captureDateTime) != filter.dateFolder
+            ) return@filter false
             if (filter.unimportedOnly) {
                 val anyPending = (item.group.jpeg != null && !item.jpegImported) ||
                     (item.group.heif != null && !item.jpegImported) ||
@@ -85,9 +97,13 @@ class FujiTransferViewModel(
     private val wifiConnector: AndroidWifiConnector,
     private val mediaCache: CameraMedia,
     private val diagnostics: RedactedDiagnostics,
+    private val prefsStore: UserPreferencesStore,
 ) : ViewModel() {
 
     val connectionState: StateFlow<ConnectionState> = repository.connectionState
+
+    val preferences: StateFlow<AppPreferences> = prefsStore.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
 
     val savedProfiles: StateFlow<List<CameraProfileEntity>> = repository.cameraProfiles
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -101,11 +117,19 @@ class FujiTransferViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
+    val storageIds: StateFlow<List<UInt>> = connectionState.map { state ->
+        (state as? ConnectionState.Ready)?.storageIds ?: emptyList()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val _filterState = MutableStateFlow(GalleryFilterState())
     val filterState: StateFlow<GalleryFilterState> = _filterState.asStateFlow()
 
     val availableFilmSimulations: StateFlow<List<FilmSimulation>> = repository.frameGroups.map { groups ->
         groups.map { it.filmSimulation }.filter { it != FilmSimulation.UNKNOWN }.distinct()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val availableDates: StateFlow<List<String>> = repository.frameGroups.map { groups ->
+        groups.mapNotNull { MediaSubfolderFormatter.extractDateFolder(it.captureDateTime) }.distinct()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredGroups: StateFlow<List<FrameGroupItem>> = combine(
@@ -118,11 +142,24 @@ class FujiTransferViewModel(
     private val _selectedBaseNames = MutableStateFlow<Set<String>>(emptySet())
     val selectedBaseNames: StateFlow<Set<String>> = _selectedBaseNames.asStateFlow()
 
-    private val _importChoice = MutableStateFlow(PairImportChoice.JPEG_ONLY)
-    val importChoice: StateFlow<PairImportChoice> = _importChoice.asStateFlow()
+    val importChoice: StateFlow<PairImportChoice> = preferences.map { pref ->
+        when (pref.defaultPairChoice) {
+            DefaultPairChoice.JPEG_ONLY -> PairImportChoice.JPEG_ONLY
+            DefaultPairChoice.RAW_ONLY -> PairImportChoice.RAW_ONLY
+            DefaultPairChoice.BOTH -> PairImportChoice.BOTH
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, PairImportChoice.JPEG_ONLY)
 
-    private val _skipDuplicates = MutableStateFlow(true)
-    val skipDuplicates: StateFlow<Boolean> = _skipDuplicates.asStateFlow()
+    val skipDuplicates: StateFlow<Boolean> = preferences.map { it.skipDuplicates }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    init {
+        viewModelScope.launch {
+            preferences.collect { pref ->
+                repository.setSubfolderMode(pref.subfolderMode)
+            }
+        }
+    }
 
     private val _discoveredCameras = MutableStateFlow<Map<String, DiscoveredFujiBleCamera>>(emptyMap())
     val discoveredCameras: StateFlow<List<DiscoveredFujiBleCamera>> = _discoveredCameras
@@ -163,16 +200,16 @@ class FujiTransferViewModel(
         val token = (adv as? BleAdvertisement.Basic)?.pairingToken
         val kind = adv?.profileKind ?: BleProfileKind.SECURE
         val tokenHex = token?.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
-        val gatt = bleScanner.connectGatt(camera.address)
-        val workflow = FujiBleWorkflow(gatt, basicToken = token)
+        val makeWorkflow = { FujiBleWorkflow(bleScanner.connectGatt(camera.address), basicToken = token) }
         repository.connectWifi(
             profileKey = "ble:${camera.address}",
             displayName = camera.name,
-            bleWorkflow = workflow,
+            bleWorkflow = makeWorkflow(),
             networkConnector = wifiConnector,
             bleAddress = camera.address,
             bleProfileKind = kind,
             basicTokenHex = tokenHex,
+            reconnectWorkflowFactory = makeWorkflow,
         )
     }
 
@@ -180,17 +217,24 @@ class FujiTransferViewModel(
         val address = profile.bleAddress ?: return
         val kind = runCatching { BleProfileKind.valueOf(profile.bleProfileKind) }.getOrDefault(BleProfileKind.BASIC)
         val token = profile.basicTokenHex?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
-        val gatt = bleScanner.connectGatt(address)
-        val workflow = FujiBleWorkflow(gatt, basicToken = token)
+        val makeWorkflow = { FujiBleWorkflow(bleScanner.connectGatt(address), basicToken = token) }
         repository.connectWifi(
             profileKey = profile.profileKey,
             displayName = profile.displayName,
-            bleWorkflow = workflow,
+            bleWorkflow = makeWorkflow(),
             networkConnector = wifiConnector,
             bleAddress = address,
             bleProfileKind = kind,
             basicTokenHex = profile.basicTokenHex,
+            reconnectWorkflowFactory = makeWorkflow,
         )
+    }
+
+    fun connectDirectWifi() {
+        stopBleScan()
+        repository.connectDirectWifi {
+            wifiConnector.openCurrentWifiNetwork()
+        }
     }
 
     fun disconnect() {
@@ -211,12 +255,33 @@ class FujiTransferViewModel(
         _selectedBaseNames.value = unimported
     }
 
+    fun selectLatestDateUnimported() {
+        val latestDate = availableDates.value.firstOrNull() ?: return
+        val matching = filteredGroups.value
+            .filter {
+                MediaSubfolderFormatter.extractDateFolder(it.captureDateTime) == latestDate &&
+                    !(it.jpegImported && (it.group.raw == null || it.rawImported))
+            }
+            .map { it.group.baseName }
+            .toSet()
+        _selectedBaseNames.value = matching
+    }
+
     fun clearSelection() {
         _selectedBaseNames.value = emptySet()
     }
 
+    fun prioritizeHandle(handle: UInt) {
+        repository.requestMetadataPriority(handle)
+    }
+
     fun setImportChoice(choice: PairImportChoice) {
-        _importChoice.value = choice
+        val mapped = when (choice) {
+            PairImportChoice.JPEG_ONLY -> DefaultPairChoice.JPEG_ONLY
+            PairImportChoice.RAW_ONLY -> DefaultPairChoice.RAW_ONLY
+            PairImportChoice.BOTH -> DefaultPairChoice.BOTH
+        }
+        viewModelScope.launch { prefsStore.setDefaultPairChoice(mapped) }
     }
 
     fun setUnimportedOnly(value: Boolean) {
@@ -231,28 +296,48 @@ class FujiTransferViewModel(
         _filterState.value = _filterState.value.copy(filmSimulation = sim)
     }
 
+    fun setStorageIdFilter(storageId: UInt?) {
+        _filterState.value = _filterState.value.copy(storageId = storageId)
+    }
+
+    fun setDateFilter(dateFolder: String?) {
+        _filterState.value = _filterState.value.copy(dateFolder = dateFolder)
+    }
+
     fun setSkipDuplicates(skip: Boolean) {
-        _skipDuplicates.value = skip
+        viewModelScope.launch { prefsStore.setSkipDuplicates(skip) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { prefsStore.setThemeMode(mode) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setDynamicColor(enabled) }
+    }
+
+    fun setSubfolderMode(mode: SubfolderMode) {
+        viewModelScope.launch { prefsStore.setSubfolderMode(mode) }
     }
 
     fun importSelected() {
         val handles = GalleryFilterLogic.resolveHandles(
             groups = filteredGroups.value,
             selectedKeys = _selectedBaseNames.value,
-            choice = _importChoice.value,
+            choice = importChoice.value,
         )
         if (handles.isEmpty()) return
         viewModelScope.launch {
-            repository.enqueue(handles, skipDuplicates = _skipDuplicates.value)
+            repository.enqueue(handles, skipDuplicates = skipDuplicates.value)
             _selectedBaseNames.value = emptySet()
         }
     }
 
-    fun importSingleGroup(item: FrameGroupItem, choice: PairImportChoice = _importChoice.value) {
+    fun importSingleGroup(item: FrameGroupItem, choice: PairImportChoice = importChoice.value) {
         val handles = GalleryFilterLogic.resolveHandles(listOf(item), setOf(item.group.baseName), choice)
         if (handles.isEmpty()) return
         viewModelScope.launch {
-            repository.enqueue(handles, skipDuplicates = _skipDuplicates.value)
+            repository.enqueue(handles, skipDuplicates = skipDuplicates.value)
         }
     }
 
@@ -274,9 +359,10 @@ class FujiTransferViewModel(
         private val wifiConnector: AndroidWifiConnector,
         private val mediaCache: CameraMedia,
         private val diagnostics: RedactedDiagnostics,
+        private val prefsStore: UserPreferencesStore,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            FujiTransferViewModel(repository, bleScanner, wifiConnector, mediaCache, diagnostics) as T
+            FujiTransferViewModel(repository, bleScanner, wifiConnector, mediaCache, diagnostics, prefsStore) as T
     }
 }

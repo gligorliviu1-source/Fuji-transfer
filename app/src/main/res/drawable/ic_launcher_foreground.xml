@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Camera body silhouette -->
+    <path
+        android:fillColor="#F4F7F5"
+        android:pathData="M28,36h52a6,6 0 0 1 6,6v28a6,6 0 0 1 -6,6H28a6,6 0 0 1 -6,-6V42a6,6 0 0 1 6,-6z" />
+    <!-- Top plate dial accent -->
+    <path
+        android:fillColor="#D4DFDA"
+        android:pathData="M30,32h14v4h-14z M66,31h12v5h-12z" />
+    <!-- Lens outer ring -->
+    <path
+        android:fillColor="#111413"
+        android:pathData="M54,40a16,16 0 1 0 0,32a16,16 0 1 0 0,-32z" />
+    <!-- Lens glass inner ring -->
+    <path
+        android:fillColor="#5ADBC0"
+        android:pathData="M54,46a10,10 0 1 0 0,20a10,10 0 1 0 0,-20z" />
+    <!-- Transfer arrow highlight -->
+    <path
+        android:fillColor="#00382D"
+        android:pathData="M54,49 L60,56 L56.5,56 L56.5,62 L51.5,62 L51.5,56 L48,56 Z" />
+</vector>

@@ -9,7 +9,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -21,6 +22,7 @@ import dev.fujitransfer.app.navigation.FujiTransferNavHost
 import dev.fujitransfer.app.service.FujiTransferForegroundService
 import dev.fujitransfer.core.protocol.ptp.MediaKind
 import dev.fujitransfer.data.ConnectionState
+import dev.fujitransfer.feature.FujiTransferTheme
 import dev.fujitransfer.feature.FujiTransferViewModel
 import java.io.File
 import kotlinx.coroutines.launch
@@ -54,7 +56,11 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         setContent {
-            MaterialTheme {
+            val prefs by viewModel.preferences.collectAsState()
+            FujiTransferTheme(
+                themeMode = prefs.themeMode,
+                dynamicColor = prefs.dynamicColor,
+            ) {
                 FujiTransferNavHost(
                     viewModel = viewModel,
                     hasBlePermissions = ::hasBlePermissions,

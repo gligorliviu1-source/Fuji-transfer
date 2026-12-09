@@ -16,9 +16,13 @@ import kotlinx.coroutines.test.runTest
 
 class MakerNoteAndTransferTests {
     @Test
-    fun `parses color and bw film simulations from maker note`() {
-        val reala = FujiMakerNoteParser.parseJpegHeader(FakeMediaFactory.minimalJpeg(filmMode = 0xB00))
+    fun `parses color and bw film simulations and recipe details from maker note`() {
+        val reala = FujiMakerNoteParser.parseJpegHeader(
+            FakeMediaFactory.minimalJpeg(filmMode = 0xB00, iso = 800, dynamicRange = 4),
+        )
         assertEquals(FilmSimulation.REALA_ACE, reala.filmSimulation)
+        assertEquals(800, reala.iso)
+        assertEquals("DR400", reala.dynamicRange)
 
         val acrosR = FujiMakerNoteParser.parseJpegHeader(
             FakeMediaFactory.minimalJpeg(filmMode = null, saturation = 0x501),

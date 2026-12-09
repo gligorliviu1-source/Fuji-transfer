@@ -24,6 +24,7 @@ data class FakeMediaItem(
     val thumbnailBytes: ByteArray = FakeMediaFactory.minimalJpeg(),
     val dateCreated: String = "20261209T101500",
     val objectFormat: Int = 0x3801,
+    val storageId: UInt = 0x0001_0001u,
 )
 
 object FakeMediaFactory {
@@ -32,8 +33,10 @@ object FakeMediaFactory {
         saturation: Int? = null,
         dateTimeOriginal: String = "2026:12:09 10:15:00",
         paddingBytes: Int = 64,
+        iso: Int? = null,
+        dynamicRange: Int? = null,
     ): ByteArray {
-        val tiff = buildExifTiff(filmMode, saturation, dateTimeOriginal)
+        val tiff = buildExifTiff(filmMode, saturation, dateTimeOriginal, iso, dynamicRange)
         val app1Len = 2 + 6 + tiff.size
         val out = ByteArrayOutputStream()
         out.write(0xFF); out.write(0xD8) // SOI
@@ -65,7 +68,13 @@ object FakeMediaFactory {
         return out
     }
 
-    private fun buildExifTiff(filmMode: Int?, saturation: Int?, dateTimeOriginal: String): ByteArray {
+    private fun buildExifTiff(
+        filmMode: Int?,
+        saturation: Int?,
+        dateTimeOriginal: String,
+        iso: Int?,
+        dynamicRange: Int?,
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         // Little-endian TIFF header
         out.write('I'.code); out.write('I'.code)
@@ -78,13 +87,17 @@ object FakeMediaFactory {
         writeIfdEntryLE(out, 0x8769, 4, 1, exifIfdOffset)
         writeU32LE(out, 0)
 
-        // ExifIFD: 2 entries (0x9003 DateTimeOriginal, 0x927C MakerNote) -> 2 + 24 + 4 = 30 bytes
+        // ExifIFD: 2 or 3 entries (0x8827 ISO optional, 0x9003 DateTimeOriginal, 0x927C MakerNote)
+        val entryCount = if (iso != null) 3 else 2
         val dateBytes = (dateTimeOriginal + "\u0000").toByteArray(Charsets.US_ASCII)
-        val dateOffset = exifIfdOffset + 30
-        val makerNoteBytes = buildFujifilmMakerNote(filmMode, saturation)
+        val dateOffset = exifIfdOffset + 2 + entryCount * 12 + 4
+        val makerNoteBytes = buildFujifilmMakerNote(filmMode, saturation, dynamicRange)
         val makerNoteOffset = dateOffset + dateBytes.size
 
-        writeU16LE(out, 2)
+        writeU16LE(out, entryCount)
+        if (iso != null) {
+            writeIfdEntryLE(out, 0x8827, 3, 1, iso)
+        }
         writeIfdEntryLE(out, 0x9003, 2, dateBytes.size, dateOffset)
         writeIfdEntryLE(out, 0x927C, 7, makerNoteBytes.size, makerNoteOffset)
         writeU32LE(out, 0)
@@ -93,10 +106,11 @@ object FakeMediaFactory {
         return out.toByteArray()
     }
 
-    private fun buildFujifilmMakerNote(filmMode: Int?, saturation: Int?): ByteArray {
+    private fun buildFujifilmMakerNote(filmMode: Int?, saturation: Int?, dynamicRange: Int?): ByteArray {
         val tags = mutableListOf<Pair<Int, Int>>()
         if (saturation != null) tags.add(0x1003 to saturation)
         if (filmMode != null) tags.add(0x1401 to filmMode)
+        if (dynamicRange != null) tags.add(0x1402 to dynamicRange)
         val out = ByteArrayOutputStream()
         out.write("FUJIFILM".toByteArray(Charsets.US_ASCII))
         writeU32LE(out, 12) // IFD starts at offset 12
@@ -138,6 +152,7 @@ class FakeFujiCamera(
     var staleSessionOnce: Boolean = false,
     var approvalPollsRemaining: Int = 0,
     var lieSizeInCatalogBytes: Long = 102_400L,
+    val storageIds: List<UInt> = listOf(0x0001_0001u),
 ) {
     val executedOpcodes = mutableListOf<Int>()
     var sessionClosed = false
@@ -238,7 +253,10 @@ class FakeFujiCamera(
                     emitDataAndOk(opcode, txId, buildDeviceInfo())
                 }
                 Op.STORAGE_IDS -> {
-                    val buf = leBuffer(8).putInt(1).putInt(0x0001_0001).array()
+                    val buf = leBuffer(4 + storageIds.size * 4).apply {
+                        putInt(storageIds.size)
+                        storageIds.forEach { putInt(it.toInt()) }
+                    }.array()
                     emitDataAndOk(opcode, txId, buf)
                 }
                 Op.GET_PROP -> {
@@ -258,9 +276,15 @@ class FakeFujiCamera(
                     emitResponse(PTP_OK, txId)
                 }
                 Op.OBJECT_HANDLES -> {
-                    val buf = leBuffer(4 + media.size * 4).apply {
-                        putInt(media.size)
-                        media.forEach { putInt(it.handle.toInt()) }
+                    val requestedStorage = params.firstOrNull() ?: 0xFFFF_FFFFu
+                    val matching = if (requestedStorage == 0xFFFF_FFFFu) {
+                        media
+                    } else {
+                        media.filter { it.storageId == requestedStorage }
+                    }
+                    val buf = leBuffer(4 + matching.size * 4).apply {
+                        putInt(matching.size)
+                        matching.forEach { putInt(it.handle.toInt()) }
                     }.array()
                     emitDataAndOk(opcode, txId, buf)
                 }

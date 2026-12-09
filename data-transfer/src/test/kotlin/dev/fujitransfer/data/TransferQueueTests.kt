@@ -13,6 +13,9 @@ import dev.fujitransfer.data.db.FujiTransferDatabase
 import dev.fujitransfer.data.db.TransferJobStatus
 import dev.fujitransfer.data.diagnostics.RedactedDiagnostics
 import dev.fujitransfer.data.media.MediaPublisher
+import dev.fujitransfer.data.media.MediaSubfolderFormatter
+import dev.fujitransfer.data.media.PublishContext
+import dev.fujitransfer.data.prefs.SubfolderMode
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -36,7 +39,12 @@ class TransferQueueTests {
 
     private val fakePublisher = object : MediaPublisher {
         override fun availableBytes(kind: MediaKind): Long = 1024L * 1024L * 1024L
-        override suspend fun publish(partFile: File, filename: String, kind: MediaKind): String {
+        override suspend fun publish(
+            partFile: File,
+            filename: String,
+            kind: MediaKind,
+            publishContext: PublishContext,
+        ): String {
             publishedFiles.add(filename)
             partFile.delete()
             return "content://media/external/images/media/${publishedFiles.size}"
@@ -119,5 +127,27 @@ class TransferQueueTests {
         assertFalse(redacted.contains("abcd1234"))
         assertTrue(redacted.contains("[REDACTED-MAC]"))
         assertTrue(redacted.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun `formats media subfolder relative paths by date and camera`() {
+        assertEquals(
+            "DCIM/FujiTransfer",
+            MediaSubfolderFormatter.relativePath("DCIM", PublishContext(subfolderMode = SubfolderMode.FLAT)),
+        )
+        assertEquals(
+            "DCIM/FujiTransfer/2026-12-09",
+            MediaSubfolderFormatter.relativePath(
+                "DCIM",
+                PublishContext(captureDateTime = "2026:12:09 10:15:00", subfolderMode = SubfolderMode.BY_DATE),
+            ),
+        )
+        assertEquals(
+            "DCIM/FujiTransfer/X-T30_III",
+            MediaSubfolderFormatter.relativePath(
+                "DCIM",
+                PublishContext(cameraModel = "X-T30 III", subfolderMode = SubfolderMode.BY_CAMERA),
+            ),
+        )
     }
 }

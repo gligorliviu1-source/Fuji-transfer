@@ -34,6 +34,12 @@ abstract class FujiCardSession(
     var deviceInfo: PtpDeviceInfo? = null
         protected set
 
+    var storageIds: List<UInt> = emptyList()
+        protected set
+
+    var handleStorageMap: Map<UInt, UInt> = emptyMap()
+        protected set
+
     suspend fun <T> useSession(block: suspend (FujiCardSession) -> T): T {
         open()
         return preservingFailure(
@@ -97,6 +103,18 @@ abstract class FujiCardSession(
         enterCatalog()
         invalidateCursor()
         enumerate()
+    }
+
+    suspend fun listHandlesByStorage(): Map<UInt, List<UInt>> = wire.withLock {
+        requireOpen()
+        enterCatalog()
+        invalidateCursor()
+        enumerateByStorage()
+    }
+
+    protected open suspend fun enumerateByStorage(): Map<UInt, List<UInt>> {
+        val all = enumerate()
+        return if (storageIds.size == 1) mapOf(storageIds.first() to all) else emptyMap()
     }
 
     suspend fun describe(handle: UInt): PtpObjectInfo = wire.withLock {

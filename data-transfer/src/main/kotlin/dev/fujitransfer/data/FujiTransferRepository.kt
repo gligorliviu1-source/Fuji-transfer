@@ -8,8 +8,11 @@ import dev.fujitransfer.core.protocol.metadata.FilmSimulation
 import dev.fujitransfer.core.protocol.metadata.FujiExifSummary
 import dev.fujitransfer.core.protocol.metadata.MediaFrameGroup
 import dev.fujitransfer.core.protocol.metadata.MediaPairGrouper
+import dev.fujitransfer.core.protocol.ptp.CameraNetworkConnector
+import dev.fujitransfer.core.protocol.ptp.CameraWifiNetwork
 import dev.fujitransfer.core.protocol.ptp.FujiCardSession
 import dev.fujitransfer.core.protocol.ptp.FujiUsbSession
+import dev.fujitransfer.core.protocol.ptp.FujiWifiDirectLink
 import dev.fujitransfer.core.protocol.ptp.FujiWifiLink
 import dev.fujitransfer.core.protocol.ptp.FujiWifiSession
 import dev.fujitransfer.core.protocol.ptp.MediaKind
@@ -22,6 +25,8 @@ import dev.fujitransfer.data.db.TransferJobEntity
 import dev.fujitransfer.data.db.TransferJobStatus
 import dev.fujitransfer.data.diagnostics.RedactedDiagnostics
 import dev.fujitransfer.data.media.MediaPublisher
+import dev.fujitransfer.data.media.PublishContext
+import dev.fujitransfer.data.prefs.SubfolderMode
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -29,19 +34,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class TransportKind { WIFI_BLE, USB_C }
+enum class TransportKind { WIFI_BLE, WIFI_DIRECT, USB_C }
 
 sealed interface ConnectionState {
     data object Disconnected : ConnectionState
@@ -51,6 +56,7 @@ sealed interface ConnectionState {
         val cameraName: String,
         val transport: TransportKind,
         val handlesNewestFirst: List<UInt>,
+        val storageIds: List<UInt> = emptyList(),
     ) : ConnectionState
     data class Error(val reason: FailureReason, val message: String) : ConnectionState
 }
@@ -59,6 +65,7 @@ data class CatalogEntry(
     val info: PtpObjectInfo,
     val exif: FujiExifSummary = FujiExifSummary(),
     val alreadyImported: Boolean = false,
+    val storageId: UInt = 0u,
 )
 
 data class FrameGroupItem(
@@ -68,6 +75,8 @@ data class FrameGroupItem(
     val jpegImported: Boolean,
     val rawImported: Boolean,
     val videoImported: Boolean,
+    val exif: FujiExifSummary = FujiExifSummary(),
+    val storageId: UInt = 0u,
 )
 
 class FujiTransferRepository(
@@ -78,12 +87,17 @@ class FujiTransferRepository(
     private val partsDir: File,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
-    private val sessionMutex = Mutex()
     private val queueMutex = Mutex()
+    private val priorityMutex = Mutex()
+    private val priorityHandles = ArrayDeque<UInt>()
     private val pauseRequested = AtomicBoolean(false)
+
+    @Volatile
+    private var subfolderMode: SubfolderMode = SubfolderMode.FLAT
 
     private var activeSession: FujiCardSession? = null
     private var activeProfileKey: String? = null
+    private var activeCameraName: String? = null
     private var sessionJob: Job? = null
     private var transferJob: Job? = null
 
@@ -105,8 +119,10 @@ class FujiTransferRepository(
         val orderedInfos = ready.handlesNewestFirst.mapNotNull { map[it]?.info }
         MediaPairGrouper.group(orderedInfos).map { group ->
             val primaryEntry = map[group.primary.handle]
-            val filmSim = primaryEntry?.exif?.filmSimulation ?: FilmSimulation.UNKNOWN
-            val date = primaryEntry?.exif?.captureDateTime ?: group.primary.captureTimeRaw.ifBlank { null }
+            val exif = primaryEntry?.exif ?: FujiExifSummary()
+            val filmSim = exif.filmSimulation
+            val date = exif.captureDateTime ?: group.primary.captureTimeRaw.ifBlank { null }
+            val slot = primaryEntry?.storageId ?: 0u
             fun isImported(o: PtpObjectInfo?): Boolean =
                 o != null && "${o.filename}:${o.sizeBytes}" in imported
             FrameGroupItem(
@@ -116,46 +132,122 @@ class FujiTransferRepository(
                 jpegImported = isImported(group.jpeg ?: group.heif),
                 rawImported = isImported(group.raw),
                 videoImported = isImported(group.video),
+                exif = exif,
+                storageId = slot,
             )
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    fun setSubfolderMode(mode: SubfolderMode) {
+        subfolderMode = mode
+    }
+
+    fun requestMetadataPriority(handle: UInt) {
+        if (handle in _catalogMap.value) return
+        scope.launch {
+            priorityMutex.withLock {
+                if (handle !in priorityHandles) {
+                    priorityHandles.addFirst(handle)
+                }
+            }
+        }
+    }
 
     fun connectWifi(
         profileKey: String,
         displayName: String,
         bleWorkflow: FujiBleWorkflow,
-        networkConnector: dev.fujitransfer.core.protocol.ptp.CameraNetworkConnector,
+        networkConnector: CameraNetworkConnector,
         bleAddress: String? = null,
         bleProfileKind: BleProfileKind = BleProfileKind.BASIC,
         basicTokenHex: String? = null,
+        reconnectWorkflowFactory: (() -> FujiBleWorkflow)? = null,
     ) {
         disconnect()
         sessionJob = scope.launch {
-            _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_BLE, "Waking camera via Bluetooth")
-            diagnostics.log("wifi_connect_start", detail = "profile=$profileKey kind=$bleProfileKind")
+            var attempt = 0
+            var currentWorkflow = bleWorkflow
+            while (true) {
+                val stageMsg = if (attempt == 0) {
+                    "Waking camera via Bluetooth"
+                } else {
+                    "Reconnecting camera link (attempt ${attempt + 1})"
+                }
+                _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_BLE, stageMsg)
+                diagnostics.log("wifi_connect_start", detail = "profile=$profileKey kind=$bleProfileKind attempt=$attempt")
+                try {
+                    val link = FujiWifiLink(currentWorkflow, networkConnector)
+                    link.useSession { wifiSession ->
+                        db.cameraProfiles().upsert(
+                            CameraProfileEntity(
+                                profileKey = profileKey,
+                                displayName = displayName,
+                                bleAddress = bleAddress,
+                                bleProfileKind = bleProfileKind.name,
+                                basicTokenHex = basicTokenHex,
+                            ),
+                        )
+                        runActiveSession(profileKey, displayName, TransportKind.WIFI_BLE, wifiSession)
+                    }
+                    _connectionState.value = ConnectionState.Disconnected
+                    return@launch
+                } catch (_: CancellationException) {
+                    _connectionState.value = ConnectionState.Disconnected
+                    return@launch
+                } catch (failure: ProtocolFailure) {
+                    val hasPending = db.transferJobs().pendingJobs().any { it.profileKey == profileKey }
+                    val canReconnect = reconnectWorkflowFactory != null &&
+                        hasPending &&
+                        attempt < MAX_MID_QUEUE_RECONNECTS &&
+                        failure.reason in RECONNECTABLE_REASONS
+                    if (canReconnect) {
+                        attempt++
+                        diagnostics.log("wifi_auto_reconnect", detail = "reason=${failure.reason} attempt=$attempt")
+                        delay(2_000)
+                        currentWorkflow = reconnectWorkflowFactory!!.invoke()
+                        continue
+                    }
+                    diagnostics.log("wifi_connect_error", detail = "${failure.reason}: ${failure.message}")
+                    _connectionState.value = ConnectionState.Error(failure.reason, failure.message)
+                    return@launch
+                } catch (t: Throwable) {
+                    diagnostics.log("wifi_connect_error", detail = t.message ?: "Unknown")
+                    _connectionState.value = ConnectionState.Error(FailureReason.TCP_DISCONNECTED, t.message ?: "Connection failed")
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun connectDirectWifi(
+        profileKey: String = "wifi:direct",
+        displayName: String = "Fujifilm Wi-Fi",
+        openDirectNetwork: suspend () -> CameraWifiNetwork,
+    ) {
+        disconnect()
+        sessionJob = scope.launch {
+            _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_DIRECT, "Connecting to 192.168.0.1")
+            diagnostics.log("wifi_direct_start", detail = "profile=$profileKey")
             try {
-                val link = FujiWifiLink(bleWorkflow, networkConnector)
+                val link = FujiWifiDirectLink(openDirectNetwork)
                 link.useSession { wifiSession ->
                     db.cameraProfiles().upsert(
                         CameraProfileEntity(
                             profileKey = profileKey,
                             displayName = displayName,
-                            bleAddress = bleAddress,
-                            bleProfileKind = bleProfileKind.name,
-                            basicTokenHex = basicTokenHex,
                         ),
                     )
-                    runActiveSession(profileKey, displayName, TransportKind.WIFI_BLE, wifiSession)
+                    runActiveSession(profileKey, displayName, TransportKind.WIFI_DIRECT, wifiSession)
                 }
                 _connectionState.value = ConnectionState.Disconnected
             } catch (_: CancellationException) {
                 _connectionState.value = ConnectionState.Disconnected
             } catch (failure: ProtocolFailure) {
-                diagnostics.log("wifi_connect_error", detail = "${failure.reason}: ${failure.message}")
+                diagnostics.log("wifi_direct_error", detail = "${failure.reason}: ${failure.message}")
                 _connectionState.value = ConnectionState.Error(failure.reason, failure.message)
             } catch (t: Throwable) {
-                diagnostics.log("wifi_connect_error", detail = t.message ?: "Unknown")
-                _connectionState.value = ConnectionState.Error(FailureReason.TCP_DISCONNECTED, t.message ?: "Connection failed")
+                diagnostics.log("wifi_direct_error", detail = t.message ?: "Unknown")
+                _connectionState.value = ConnectionState.Error(FailureReason.TCP_DISCONNECTED, t.message ?: "Direct Wi-Fi failed")
             }
         }
     }
@@ -201,16 +293,19 @@ class FujiTransferRepository(
         activeSession = session
         activeProfileKey = profileKey
         _catalogMap.value = emptyMap()
+        priorityMutex.withLock { priorityHandles.clear() }
 
         val handles = session.listHandles().reversed()
         val cameraModel = session.deviceInfo?.model?.ifBlank { displayName } ?: displayName
+        activeCameraName = cameraModel
         _connectionState.value = ConnectionState.Ready(
             profileKey = profileKey,
             cameraName = cameraModel,
             transport = transport,
             handlesNewestFirst = handles,
+            storageIds = session.storageIds,
         )
-        diagnostics.log("session_ready", detail = "model=$cameraModel handles=${handles.size}")
+        diagnostics.log("session_ready", detail = "model=$cameraModel handles=${handles.size} slots=${session.storageIds.size}")
 
         val importedObserver = scope.launch {
             db.importedFiles().observeImportedKeys(profileKey).collect { keys ->
@@ -224,19 +319,41 @@ class FujiTransferRepository(
         }
 
         try {
-            // Hydrate newest metadata first so UI renders progressively
-            for (handle in handles) {
-                val info = session.describe(handle)
-                val cachedExif = mediaCache.getExif("${profileKey}_$handle")
+            // Hydrate newest metadata first, honoring priority requests for visible tiles
+            val remaining = ArrayDeque(handles)
+            val hydrated = HashSet<UInt>(handles.size)
+            while (hydrated.size < handles.size) {
+                val nextHandle = priorityMutex.withLock {
+                    while (priorityHandles.isNotEmpty()) {
+                        val candidate = priorityHandles.removeFirst()
+                        if (candidate !in hydrated) return@withLock candidate
+                    }
+                    null
+                } ?: run {
+                    var found: UInt? = null
+                    while (remaining.isNotEmpty()) {
+                        val candidate = remaining.removeFirst()
+                        if (candidate !in hydrated) {
+                            found = candidate
+                            break
+                        }
+                    }
+                    found
+                } ?: break
+
+                hydrated.add(nextHandle)
+                val info = session.describe(nextHandle)
+                val cachedExif = mediaCache.getExif("${profileKey}_$nextHandle")
                 val exif = cachedExif ?: if (info.kind == MediaKind.JPEG || (!session.wifi && info.kind == MediaKind.RAF)) {
                     runCatching { session.probeExifAndRecipe(info) }.getOrDefault(FujiExifSummary()).also {
-                        mediaCache.putExif("${profileKey}_$handle", it)
+                        mediaCache.putExif("${profileKey}_$nextHandle", it)
                     }
                 } else {
                     FujiExifSummary()
                 }
+                val slot = info.storageId.takeIf { it != 0u } ?: session.handleStorageMap[nextHandle] ?: 0u
                 val dup = "${info.filename}:${info.sizeBytes}" in _importedKeys.value
-                _catalogMap.value = _catalogMap.value + (handle to CatalogEntry(info, exif, dup))
+                _catalogMap.value = _catalogMap.value + (nextHandle to CatalogEntry(info, exif, dup, slot))
             }
 
             // Keep session alive until cancelled/disconnected
@@ -245,6 +362,7 @@ class FujiTransferRepository(
             importedObserver.cancel()
             activeSession = null
             activeProfileKey = null
+            activeCameraName = null
         }
     }
 
@@ -387,7 +505,13 @@ class FujiTransferRepository(
                             db.transferJobs().updateProgress(job.id, written, TransferJobStatus.IN_PROGRESS.name)
                         },
                     )
-                    val uri = mediaPublisher.publish(partFile, job.filename, kind)
+                    val entry = _catalogMap.value[targetHandle]
+                    val publishCtx = PublishContext(
+                        cameraModel = entry?.exif?.cameraModel ?: activeCameraName,
+                        captureDateTime = entry?.exif?.captureDateTime ?: catalogMatch?.captureTimeRaw,
+                        subfolderMode = subfolderMode,
+                    )
+                    val uri = mediaPublisher.publish(partFile, job.filename, kind, publishCtx)
                     db.transferJobs().markCompleted(job.id, transferResult.bytesTransferred, transferResult.sha256, uri)
                     db.importedFiles().upsert(
                         ImportedFileEntity(
@@ -419,7 +543,18 @@ class FujiTransferRepository(
         sessionJob?.cancel()
         activeSession = null
         activeProfileKey = null
+        activeCameraName = null
         _catalogMap.value = emptyMap()
         _connectionState.value = ConnectionState.Disconnected
+    }
+
+    companion object {
+        private const val MAX_MID_QUEUE_RECONNECTS = 2
+        private val RECONNECTABLE_REASONS = setOf(
+            FailureReason.TCP_DISCONNECTED,
+            FailureReason.TCP_TIMEOUT,
+            FailureReason.AP_NOT_READY,
+            FailureReason.WIFI_ASSOCIATION_FAILED,
+        )
     }
 }

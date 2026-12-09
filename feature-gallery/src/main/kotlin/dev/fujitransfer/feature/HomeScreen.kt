@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -114,10 +115,10 @@ fun HomeScreen(
                 Text("Discovered Cameras", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
             items(discovered, key = { it.address }) { cam ->
-val profileLabel = when (val adv = cam.advertisement) {
-    is BleAdvertisement.Secure -> "Secure BLE (1.30+)"
-    is BleAdvertisement.Basic -> if (adv.isStandby) "Basic BLE (Standby)" else "Basic BLE"
-    null -> "Fujifilm BLE"
+                val profileLabel = when (val adv = cam.advertisement) {
+                    is BleAdvertisement.Secure -> "Secure BLE (1.30+)"
+                    is BleAdvertisement.Basic -> if (adv.isStandby) "Basic BLE (Standby)" else "Basic BLE"
+                    null -> "Fujifilm BLE"
                 }
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -174,6 +175,25 @@ val profileLabel = when (val adv = cam.advertisement) {
                                 Text("Wake & Connect")
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Wifi, contentDescription = null)
+                        Text("Direct Wi-Fi (No BLE)", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "Start Wireless Communication on the camera, join its FUJIFILM Wi-Fi in Android Settings, then connect directly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = { viewModel.connectDirectWifi() }) {
+                        Text("Connect to 192.168.0.1")
                     }
                 }
             }

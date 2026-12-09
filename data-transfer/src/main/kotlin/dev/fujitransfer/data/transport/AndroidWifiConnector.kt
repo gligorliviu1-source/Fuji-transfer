@@ -90,6 +90,50 @@ class AndroidWifiConnector(private val context: Context) : CameraNetworkConnecto
             wifiLock = wifiLock,
         )
     }
+
+    /**
+     * Binds to an already-connected Wi-Fi network (such as a manually joined Fujifilm AP)
+     * without invoking WifiNetworkSpecifier or BLE wake.
+     */
+    suspend fun openCurrentWifiNetwork(): CameraWifiNetwork {
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+
+        val ready = CompletableDeferred<Network>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                ready.complete(network)
+            }
+        }
+
+        connectivity.registerNetworkCallback(request, callback)
+        val network = try {
+            withTimeout(4_000) { ready.await() }
+        } catch (t: Throwable) {
+            runCatching { connectivity.unregisterNetworkCallback(callback) }
+            throw ProtocolFailure(
+                FailureReason.WIFI_ASSOCIATION_FAILED,
+                message = "Not connected to a camera Wi-Fi network. Join the camera AP in Android Wi-Fi settings first.",
+                cause = t,
+            )
+        }
+
+        @Suppress("DEPRECATION")
+        val lockMode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        val wifiLock = wifiManager?.createWifiLock(lockMode, "FujiTransfer:DirectWifi")?.apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+
+        return BoundCameraWifiNetwork(
+            connectivity = connectivity,
+            callback = callback,
+            network = network,
+            wifiLock = wifiLock,
+        )
+    }
 }
 
 private class BoundCameraWifiNetwork(

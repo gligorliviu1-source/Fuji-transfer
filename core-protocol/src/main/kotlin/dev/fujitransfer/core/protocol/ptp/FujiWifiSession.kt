@@ -46,7 +46,10 @@ class FujiWifiSession(
         // Read DF28 and echo exact 4-byte payload back (enforced by ReadOnlyPtpFirewall)
         setProperty(Prop.VIEW_VERSION) { get(Prop.VIEW_VERSION) }
         enterCatalog()
-        channel.transact(Op.STORAGE_IDS)
+        val storagesReply = channel.transact(Op.STORAGE_IDS)
+        if (storagesReply.code == PTP_OK && storagesReply.bytes.size >= 4) {
+            storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
+        }
 
         val extensionHandle = listOf(0x1000_0001u)
         val extensionInfo = transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)

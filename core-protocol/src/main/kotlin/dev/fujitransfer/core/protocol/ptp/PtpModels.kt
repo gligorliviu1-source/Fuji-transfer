@@ -116,6 +116,7 @@ data class PtpObjectInfo(
     val captureTimeRaw: String = "",
     val thumbSizeBytes: Int = 0,
     val objectFormat: Int = 0,
+    val storageId: UInt = 0u,
 ) {
     val isFolder: Boolean get() = objectFormat == 0x3001
     val kind: MediaKind? get() = MediaKind.fromFilename(filename)
@@ -182,6 +183,8 @@ fun decodeHandles(bytes: ByteArray): List<UInt> {
     return List(count) { i -> bytes.u32(4 + i * 4) }
 }
 
+fun decodeStorageIds(bytes: ByteArray): List<UInt> = decodeHandles(bytes)
+
 fun decodeEvents(bytes: ByteArray): Map<Int, UInt> {
     if (bytes.size < 2) throw ProtocolFailure(FailureReason.BAD_PACKET)
     val count = bytes.u16(0)
@@ -233,6 +236,7 @@ private fun parseU16Array(bytes: ByteArray, offset: Int): Pair<List<Int>, Int> {
 
 fun parseObjectInfo(handle: UInt, bytes: ByteArray): PtpObjectInfo {
     if (bytes.size < 53) throw ProtocolFailure(FailureReason.BAD_PACKET)
+    val storageId = bytes.u32(0)
     val format = bytes.u16(4)
     val compressedSize = bytes.u32(8).toLong()
     val thumbSize = bytes.u32(14).toInt()
@@ -245,5 +249,6 @@ fun parseObjectInfo(handle: UInt, bytes: ByteArray): PtpObjectInfo {
         captureTimeRaw = captureDate,
         thumbSizeBytes = thumbSize,
         objectFormat = format,
+        storageId = storageId,
     )
 }

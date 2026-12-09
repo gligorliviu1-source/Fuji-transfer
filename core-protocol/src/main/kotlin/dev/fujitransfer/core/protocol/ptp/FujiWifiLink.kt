@@ -66,3 +66,34 @@ class FujiWifiLink(
         }
     }
 }
+
+class FujiWifiDirectLink(
+    private val openDirectNetwork: suspend () -> CameraWifiNetwork,
+    private val profile: CameraCapabilityProfile = CameraCapabilityProfile(),
+    private val clientName: String = FujiBleWorkflow.CLIENT_NAME,
+    private val clock: TimeSource = TimeSource.Monotonic,
+) {
+    suspend fun <T> useSession(block: suspend (FujiWifiSession) -> T): T {
+        var wifiNetwork: CameraWifiNetwork? = null
+        var session: FujiWifiSession? = null
+        return try {
+            val net = openDirectNetwork()
+            wifiNetwork = net
+            val initialSocket = net.openSocket(FujiWifiSession.HOST, FujiWifiSession.PORT, 8_000)
+            val wifiSession = FujiWifiSession(
+                transport = initialSocket,
+                profile = profile,
+                clientName = clientName,
+                clock = clock,
+                reopenTransport = { net.openSocket(FujiWifiSession.HOST, FujiWifiSession.PORT, 8_000) },
+            )
+            session = wifiSession
+            wifiSession.useSession { block(wifiSession) }
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { session?.close() }
+                runCatching { wifiNetwork?.close() }
+            }
+        }
+    }
+}

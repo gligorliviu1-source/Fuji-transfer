@@ -3,11 +3,55 @@ package dev.fujitransfer.data.media
 import dev.fujitransfer.core.protocol.error.FailureReason
 import dev.fujitransfer.core.protocol.error.ProtocolFailure
 import dev.fujitransfer.core.protocol.ptp.MediaKind
+import dev.fujitransfer.data.prefs.SubfolderMode
 import java.io.File
+
+data class PublishContext(
+    val cameraModel: String? = null,
+    val captureDateTime: String? = null,
+    val subfolderMode: SubfolderMode = SubfolderMode.FLAT,
+)
+
+object MediaSubfolderFormatter {
+    fun relativePath(rootDirectory: String, context: PublishContext): String {
+        val base = "$rootDirectory/FujiTransfer"
+        return when (context.subfolderMode) {
+            SubfolderMode.FLAT -> base
+            SubfolderMode.BY_DATE -> {
+                val datePart = extractDateFolder(context.captureDateTime)
+                if (datePart != null) "$base/$datePart" else base
+            }
+            SubfolderMode.BY_CAMERA -> {
+                val camPart = context.cameraModel
+                    ?.trim()
+                    ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    ?.trim('_')
+                    ?.takeIf { it.isNotEmpty() }
+                if (camPart != null) "$base/$camPart" else base
+            }
+        }
+    }
+
+    fun extractDateFolder(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        // Handles "2026:12:09 10:15:00" and "20261209T101500"
+        val digits = raw.filter { it.isDigit() }
+        if (digits.length < 8) return null
+        val y = digits.substring(0, 4)
+        val m = digits.substring(4, 6)
+        val d = digits.substring(6, 8)
+        return "$y-$m-$d"
+    }
+}
 
 interface MediaPublisher {
     fun availableBytes(kind: MediaKind): Long
-    suspend fun publish(partFile: File, filename: String, kind: MediaKind): String
+    suspend fun publish(
+        partFile: File,
+        filename: String,
+        kind: MediaKind,
+        publishContext: PublishContext = PublishContext(),
+    ): String
 
     fun requirePublicationSpace(kind: MediaKind, requiredBytes: Long) {
         val margin = 16L * 1024L * 1024L

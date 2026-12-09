@@ -1,5 +1,6 @@
 package dev.fujitransfer.app.service
 
+import android.Manifest
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,10 +9,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import dev.fujitransfer.app.FujiTransferApplication
 import dev.fujitransfer.app.MainActivity
 import dev.fujitransfer.data.ConnectionState
@@ -86,7 +89,14 @@ class FujiTransferForegroundService : Service() {
                     val progressPct = if (current != null && current.expectedBytes > 0L) {
                         ((current.bytesWritten * 100L) / current.expectedBytes).toInt().coerceIn(0, 100)
                     } else 0
-                    nm?.notify(NOTIFICATION_ID, buildNotification(title, progressPct, active.size))
+                    val canNotify = Build.VERSION.SDK_INT < 33 ||
+                        ContextCompat.checkSelfPermission(
+                            this@FujiTransferForegroundService,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                    if (canNotify) {
+                        nm?.notify(NOTIFICATION_ID, buildNotification(title, progressPct, active.size))
+                    }
                 }
             }
         }

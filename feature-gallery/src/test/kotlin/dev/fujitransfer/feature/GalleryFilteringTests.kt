@@ -20,6 +20,7 @@ class GalleryFilteringTests {
             jpegImported = true,
             rawImported = false,
             videoImported = false,
+            storageId = 0x0001_0001u,
         ),
         FrameGroupItem(
             group = MediaFrameGroup(
@@ -27,10 +28,11 @@ class GalleryFilteringTests {
                 jpeg = PtpObjectInfo(3u, "DSCF0002.JPG", 4_000_000L),
             ),
             filmSimulation = FilmSimulation.ACROS_R,
-            captureDateTime = "2026:12:09 10:05:00",
+            captureDateTime = "2026:12:08 18:05:00",
             jpegImported = true,
             rawImported = false,
             videoImported = false,
+            storageId = 0x0002_0001u,
         ),
     )
 
@@ -41,6 +43,16 @@ class GalleryFilteringTests {
         assertEquals(
             listOf("DSCF0002"),
             GalleryFilterLogic.filter(sample, GalleryFilterState(filmSimulation = FilmSimulation.ACROS_R))
+                .map { it.group.baseName },
+        )
+        assertEquals(
+            listOf("DSCF0001"),
+            GalleryFilterLogic.filter(sample, GalleryFilterState(storageId = 0x0001_0001u))
+                .map { it.group.baseName },
+        )
+        assertEquals(
+            listOf("DSCF0002"),
+            GalleryFilterLogic.filter(sample, GalleryFilterState(dateFolder = "2026-12-08"))
                 .map { it.group.baseName },
         )
     }
