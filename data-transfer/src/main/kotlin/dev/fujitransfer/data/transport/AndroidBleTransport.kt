@@ -229,7 +229,7 @@ class AndroidGattTransport(
         }
     }
 
-    override fun has(characteristic: UUID): Boolean = characteristic in charsByUuid
+    override fun has(characteristic: UUID): Boolean = charsByUuid.containsKey(characteristic)
 
     override fun subscriptionMode(characteristic: UUID): GattSubscription? {
         val ch = charsByUuid[characteristic] ?: return null
