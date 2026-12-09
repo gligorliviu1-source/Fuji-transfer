@@ -331,9 +331,12 @@ private fun GalleryGroupTile(
     }
 }
 
-internal fun groupByDateSection(groups: List<FrameGroupItem>): List<Pair<String, List<FrameGroupItem>>> {
+internal fun groupByDateSection(
+    groups: List<FrameGroupItem>,
+    nowMillis: Long = System.currentTimeMillis(),
+): List<Pair<String, List<FrameGroupItem>>> {
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    val cal = Calendar.getInstance()
+    val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
     val today = fmt.format(cal.time)
     cal.add(Calendar.DAY_OF_YEAR, -1)
     val yesterday = fmt.format(cal.time)
