@@ -45,6 +45,7 @@ object Prop {
     const val DATE_CREATED = 0xDC08u
 
     const val EVENTS = 0xD212u
+    const val OBJECT_COUNT_EVENT = 0xD222
     const val COMPRESSION = 0xD226u
     const val REAL_SIZE = 0xD227u
     const val UNKNOWN_D22B = 0xD22Bu

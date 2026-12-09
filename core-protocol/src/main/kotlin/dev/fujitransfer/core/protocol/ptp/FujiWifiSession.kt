@@ -28,6 +28,9 @@ class FujiWifiSession(
 
     private var mode = Mode.UNKNOWN
     private var preparedHandles = emptySet<UInt>()
+    private var compressionSupported = true
+    private var realSizeSupported = true
+    private var eventObjectCount: Int? = null
     internal var runHeartbeat: suspend (suspend () -> Unit) -> Unit = { command -> command() }
 
     override suspend fun setup() {
@@ -36,22 +39,34 @@ class FujiWifiSession(
         openOnWire(transactionStart = 1u)
         waitForApproval()
 
+        var remoteVersion: UInt? = null
         for (prop in listOf(Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF21, Prop.VERSION_DF24)) {
-            channel.transact(Op.GET_PROP, listOf(prop))
+            val reply = channel.transact(Op.GET_PROP, listOf(prop))
+            if (prop == Prop.VERSION_DF24 && reply.code == PTP_OK && reply.bytes.size in 1..4) {
+                remoteVersion = reply.bytes.smallUInt()
+            }
         }
-        val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
-        if (stateReply.code != PTP_OK) {
+        val legacyCr = profile.legacyWifiGallery || (remoteVersion != null && remoteVersion < 0x20007u)
+        if (legacyCr) {
             set(Prop.CLIENT_STATE, 2)
+        } else {
+            val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
+            if (stateReply.code != PTP_OK) {
+                set(Prop.CLIENT_STATE, 2)
+            }
         }
-        // Read DF28 and echo exact 4-byte payload back (enforced by ReadOnlyPtpFirewall)
-        setProperty(Prop.VIEW_VERSION) { get(Prop.VIEW_VERSION) }
+        // Read DF28 and echo exact 4-byte payload back when supported (enforced by ReadOnlyPtpFirewall)
+        val df28Reply = channel.transact(Op.GET_PROP, listOf(Prop.VIEW_VERSION), timeoutMs = 5_000)
+        if (df28Reply.code == PTP_OK && df28Reply.bytes.size in 1..4) {
+            setProperty(Prop.VIEW_VERSION) { df28Reply.bytes }
+        }
         enterCatalog()
         val storagesReply = channel.transact(Op.STORAGE_IDS)
         if (storagesReply.code == PTP_OK && storagesReply.bytes.size >= 4) {
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
         }
 
-        if (!profile.legacyWifiGallery) {
+        if (!legacyCr) {
             val extensionHandle = listOf(0x1000_0001u)
             val extensionInfo = transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
             transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
@@ -60,9 +75,9 @@ class FujiWifiSession(
                 transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
                 transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
             }
+            channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
+            transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
         }
-        channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
-        transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
     }
 
     private suspend fun waitForApproval() {
@@ -71,7 +86,13 @@ class FujiWifiSession(
             val remaining = APPROVAL_MS - start.elapsedNow().inWholeMilliseconds
             if (remaining <= 0) throw ProtocolFailure(FailureReason.CAMERA_APPROVAL_TIMEOUT)
             val events = decodeEvents(get(Prop.EVENTS, timeoutMs = minOf(10_000, remaining).toInt()))
-            if ((events[Prop.CAMERA_STATE] ?: 0u) != 0u) return
+            events[Prop.OBJECT_COUNT_EVENT]?.let { eventObjectCount = it.toInt() }
+            val stateFromEvent = events[Prop.CAMERA_STATE] ?: 0u
+            if (stateFromEvent != 0u) return
+            val directState = channel.transact(Op.GET_PROP, listOf(Prop.CAMERA_STATE.toUInt()), timeoutMs = 2_000)
+            if (directState.code == PTP_OK && directState.bytes.size in 1..4 && directState.bytes.smallUInt() != 0u) {
+                return
+            }
             delay(minOf(300, remaining))
         }
     }
@@ -80,8 +101,16 @@ class FujiWifiSession(
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
         if (handlesReply.code == PTP_PROP_NOT_SUPPORTED || handlesReply.code == PTP_GENERAL_ERROR) {
-            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000).checked()
-            return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
+            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
+            if (std.code == PTP_OK && std.bytes.isNotEmpty()) {
+                return decodeHandles(std.bytes).sorted()
+            }
+            val fallbackCount = eventObjectCount ?: 0
+            if (fallbackCount > 0) {
+                return List(fallbackCount) { idx -> (idx + 1).toUInt() }
+            }
+            std.checked()
+            return emptyList()
         }
         handlesReply.checked()
         val count = if (countReply.code == PTP_OK) countReply.bytes.smallUInt().toLong() else null
@@ -129,8 +158,12 @@ class FujiWifiSession(
         if (mode == Mode.CATALOG) return
         invalidateCursor()
         mode = Mode.UNKNOWN
-        set(Prop.COMPRESSION, 0)
-        set(Prop.REAL_SIZE, 0)
+        if (compressionSupported) {
+            compressionSupported = setOptional(Prop.COMPRESSION, 0)
+        }
+        if (realSizeSupported) {
+            realSizeSupported = setOptional(Prop.REAL_SIZE, 0)
+        }
         mode = Mode.CATALOG
     }
 
@@ -138,8 +171,12 @@ class FujiWifiSession(
         if (mode == Mode.ORIGINAL) return
         invalidateCursor()
         mode = Mode.UNKNOWN
-        set(Prop.REAL_SIZE, 1)
-        set(Prop.COMPRESSION, 2)
+        if (realSizeSupported) {
+            realSizeSupported = setOptional(Prop.REAL_SIZE, 1)
+        }
+        if (compressionSupported) {
+            compressionSupported = setOptional(Prop.COMPRESSION, 2)
+        }
         mode = Mode.ORIGINAL
     }
 
@@ -148,11 +185,17 @@ class FujiWifiSession(
         require(resizeRate in 0..1)
         if (!profile.wifiResizedPreview) throw ProtocolFailure(FailureReason.UNSUPPORTED_MEDIA)
         enterCatalog()
+        if (!compressionSupported) {
+            return@withLock readResizedJpeg(handle)
+        }
         preservingFailure(
             block = {
-                set(Prop.RESIZE_RATE, resizeRate)
+                setOptional(Prop.RESIZE_RATE, resizeRate)
                 mode = Mode.UNKNOWN
-                set(Prop.COMPRESSION, 1)
+                val ok = setOptional(Prop.COMPRESSION, 1)
+                if (!ok) {
+                    compressionSupported = false
+                }
                 mode = Mode.PREVIEW
                 invalidateCursor()
                 readResizedJpeg(handle)
@@ -215,9 +258,15 @@ class FujiWifiSession(
     override suspend fun beforeClose() {
         if (mode == Mode.CATALOG) return
         preservingFailure(
-            block = { set(Prop.COMPRESSION, 0, timeoutMs = 2_000, retryOnBusy = false) },
+            block = {
+                if (compressionSupported) {
+                    setOptional(Prop.COMPRESSION, 0, timeoutMs = 2_000, retryOnBusy = false)
+                }
+            },
             cleanup = {
-                if (!channel.desynchronized) set(Prop.REAL_SIZE, 0, timeoutMs = 2_000, retryOnBusy = false)
+                if (!channel.desynchronized && realSizeSupported) {
+                    setOptional(Prop.REAL_SIZE, 0, timeoutMs = 2_000, retryOnBusy = false)
+                }
             },
         )
     }
@@ -245,6 +294,22 @@ class FujiWifiSession(
 
     private suspend fun set(prop: UInt, value: Int, timeoutMs: Int = 10_000, retryOnBusy: Boolean = true) =
         setProperty(prop, timeoutMs, retryOnBusy) { u16Bytes(value) }
+
+    private suspend fun setOptional(prop: UInt, value: Int, timeoutMs: Int = 10_000, retryOnBusy: Boolean = true): Boolean {
+        repeat(if (retryOnBusy) 5 else 1) { attempt ->
+            val reply = channel.transact(Op.SET_PROP, listOf(prop), u16Bytes(value), timeoutMs)
+            if (reply.code == PTP_OK) return true
+            if (reply.code == PTP_PROP_NOT_SUPPORTED || reply.code == PTP_GENERAL_ERROR || reply.code == PTP_INVALID_PROP_VALUE) {
+                return false
+            }
+            if (reply.code != PTP_BUSY || !retryOnBusy || attempt == 4) {
+                reply.checked()
+                return true
+            }
+            delay(100)
+        }
+        return false
+    }
 
     private suspend fun setProperty(
         prop: UInt,

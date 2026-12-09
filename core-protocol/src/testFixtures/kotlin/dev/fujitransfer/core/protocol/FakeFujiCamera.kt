@@ -159,6 +159,7 @@ class FakeFujiCamera(
     var approvalPollsRemaining: Int = 0,
     var lieSizeInCatalogBytes: Long = 102_400L,
     val storageIds: List<UInt> = listOf(0x0001_0001u),
+    val legacyCrWifiMode: Boolean = false,
 ) {
     val executedOpcodes = mutableListOf<Int>()
     var sessionClosed = false
@@ -272,6 +273,18 @@ class FakeFujiCamera(
                 Op.SET_PROP -> {
                     val prop = params[0]
                     val value = data?.smallInt() ?: 0
+                    if (legacyCrWifiMode && wifi) {
+                        when {
+                            prop == Prop.CLIENT_STATE && value == 20 -> {
+                                emitResponse(0x201C, txId)
+                                return
+                            }
+                            prop == Prop.COMPRESSION -> {
+                                emitResponse(PTP_PROP_NOT_SUPPORTED, txId)
+                                return
+                            }
+                        }
+                    }
                     when (prop) {
                         Prop.REAL_SIZE -> realSizeMode = (value == 1)
                         Prop.COMPRESSION -> compressionMode = value
@@ -282,6 +295,10 @@ class FakeFujiCamera(
                     emitResponse(PTP_OK, txId)
                 }
                 Op.OBJECT_HANDLES -> {
+                    if (legacyCrWifiMode && wifi) {
+                        emitResponse(0x2013, txId)
+                        return
+                    }
                     val requestedStorage = params.firstOrNull() ?: 0xFFFF_FFFFu
                     val matching = if (requestedStorage == 0xFFFF_FFFFu) {
                         media
@@ -356,16 +373,35 @@ class FakeFujiCamera(
                     val ready = if (approvalPollsRemaining > 0) {
                         approvalPollsRemaining--
                         0
-                    } else 1
-                    val buf = leBuffer(8).putShort(1).putShort(Prop.CAMERA_STATE.toShort()).putInt(ready).array()
+                    } else if (legacyCrWifiMode) 6 else 1
+                    val buf = if (legacyCrWifiMode && ready != 0) {
+                        leBuffer(14)
+                            .putShort(2)
+                            .putShort(Prop.CAMERA_STATE.toShort()).putInt(ready)
+                            .putShort(Prop.OBJECT_COUNT_EVENT.toShort()).putInt(media.size)
+                            .array()
+                    } else {
+                        leBuffer(8).putShort(1).putShort(Prop.CAMERA_STATE.toShort()).putInt(ready).array()
+                    }
                     emitDataAndOk(opcode, txId, buf)
                 }
-                Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25, Prop.UNKNOWN_D22B -> {
+                Prop.VERSION_DF24 -> emitDataAndOk(opcode, txId, u32Bytes(if (legacyCrWifiMode) 0x20004u else 1u))
+                Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.UNKNOWN_D22B -> {
                     emitDataAndOk(opcode, txId, u32Bytes(1u))
                 }
-                Prop.VIEW_VERSION -> emitDataAndOk(opcode, txId, u32Bytes(2u))
-                Prop.OBJECT_COUNT -> emitDataAndOk(opcode, txId, u32Bytes(media.size.toUInt()))
+                Prop.VIEW_VERSION -> {
+                    if (legacyCrWifiMode) emitResponse(PTP_PROP_NOT_SUPPORTED, txId)
+                    else emitDataAndOk(opcode, txId, u32Bytes(2u))
+                }
+                Prop.OBJECT_COUNT -> {
+                    if (legacyCrWifiMode) emitResponse(PTP_PROP_NOT_SUPPORTED, txId)
+                    else emitDataAndOk(opcode, txId, u32Bytes(media.size.toUInt()))
+                }
                 Prop.OBJECT_HANDLES -> {
+                    if (legacyCrWifiMode) {
+                        emitResponse(PTP_PROP_NOT_SUPPORTED, txId)
+                        return
+                    }
                     val buf = leBuffer(4 + media.size * 4).apply {
                         putInt(media.size)
                         media.forEach { putInt(it.handle.toInt()) }
