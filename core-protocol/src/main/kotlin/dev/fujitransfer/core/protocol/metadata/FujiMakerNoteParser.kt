@@ -210,12 +210,12 @@ object FujiMakerNoteParser {
     private fun u16BE(b: ByteArray, off: Int): Int =
         ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
-    private fun u16(b: ByteArray, off: Int, le: Boolean): Int =
-        if (le) ((b[off].toInt() and 0xFF)) or ((b[off + 1].toInt() and 0xFF) shl 8)
-        else ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+    private fun u16(b: ByteArray, off: Int, littleEndian: Boolean): Int =
+    if (littleEndian) ((b[off].toInt() and 0xFF)) or ((b[off + 1].toInt() and 0xFF) shl 8)
+    else ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
-    private fun u32(b: ByteArray, off: Int, le: Boolean): Int =
-        if (le) {
+    private fun u32(b: ByteArray, off: Int, littleEndian: Boolean): Int =
+    if (littleEndian) {
             (b[off].toInt() and 0xFF) or
                 ((b[off + 1].toInt() and 0xFF) shl 8) or
                 ((b[off + 2].toInt() and 0xFF) shl 16) or
