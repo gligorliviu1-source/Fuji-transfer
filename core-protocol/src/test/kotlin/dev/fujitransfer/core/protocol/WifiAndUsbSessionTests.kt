@@ -177,15 +177,17 @@ class WifiAndUsbSessionTests {
             model = "X-T2",
             legacyCrWifiMode = true,
         )
-        FujiWifiSession(xt2.openWifiTransport()).useSession { s ->
-         assertTrue(s.profile.legacyWifiGallery)
+             val xt2Session = FujiWifiSession(xt2.openWifiTransport())
+     xt2Session.useSession {
+         assertTrue(xt2Session.profile.legacyWifiGallery)
          assertFalse(Op.FUJI_UNKNOWN_9050 in xt2.executedOpcodes)
-         assertFalse(s.profile.supportsWifiOriginal(dev.fujitransfer.core.protocol.ptp.MediaKind.RAF))
-         assertEquals(listOf(1u), s.listHandles())
-         val orig = s.startOriginalReads(listOf(1u))
+         assertFalse(xt2Session.profile.supportsWifiOriginal(dev.fujitransfer.core.protocol.ptp.MediaKind.RAF))
+         assertEquals(listOf(1u), xt2Session.listHandles())
+         val orig = xt2Session.startOriginalReads(listOf(1u))
          assertEquals(jpg.size.toLong(), orig[1u]?.sizeBytes)
-         assertContentEquals(jpg, s.partialObject(1u, 0L, jpg.size))
-         assertContentEquals(jpg, s.resizedPreview(1u))
+         assertContentEquals(jpg, xt2Session.partialObject(1u, 0L, jpg.size))
+         assertContentEquals(jpg, xt2Session.resizedPreview(1u))
      }
+
     }
 }
