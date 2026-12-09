@@ -55,6 +55,7 @@ class WifiAndUsbSessionTests {
             val downloaded = session.partialObject(1u, 0L, jpegBytes.size)
             assertContentEquals(jpegBytes, downloaded)
         }
+        assertTrue(Op.FUJI_UNKNOWN_9050 in camera.executedOpcodes)
         assertTrue(camera.sessionClosed)
     }
 

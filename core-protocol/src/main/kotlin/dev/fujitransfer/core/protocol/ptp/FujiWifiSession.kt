@@ -46,7 +46,7 @@ class FujiWifiSession(
                 remoteVersion = reply.bytes.smallUInt()
             }
         }
-        val legacyCr = profile.legacyWifiGallery || (remoteVersion != null && remoteVersion < 0x20007u)
+        val legacyCr = profile.legacyWifiGallery || (remoteVersion != null && remoteVersion in 0x10000u until 0x20007u)
         if (legacyCr) {
             set(Prop.CLIENT_STATE, 2)
         } else {
