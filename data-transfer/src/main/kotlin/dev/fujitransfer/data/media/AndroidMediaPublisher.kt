@@ -41,11 +41,15 @@ class AndroidMediaPublisher(private val context: Context) : MediaPublisher {
                 )
             }
 
+            val takenMs = MediaSubfolderFormatter.parseEpochMillis(publishContext.captureDateTime)
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
                 put(MediaStore.MediaColumns.MIME_TYPE, kind.mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
+                if (takenMs != null) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, takenMs)
+                }
             }
 
             val uri: Uri = runCatching { resolver.insert(collection, values) }.getOrNull()

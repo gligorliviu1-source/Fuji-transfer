@@ -7,7 +7,9 @@ import dev.fujitransfer.core.protocol.ptp.CameraWifiNetwork
 import dev.fujitransfer.core.protocol.ptp.FujiUsbSession
 import dev.fujitransfer.core.protocol.ptp.FujiWifiDirectLink
 import dev.fujitransfer.core.protocol.ptp.FujiWifiSession
+import dev.fujitransfer.core.protocol.ptp.Op
 import dev.fujitransfer.core.protocol.ptp.PtpByteTransport
+import kotlin.test.assertFalse
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -153,5 +155,30 @@ class WifiAndUsbSessionTests {
             assertEquals(listOf(7u), session.listHandles())
         }
         assertTrue(camera.sessionClosed)
+    }
+
+    @Test
+    fun `model registry disables object props on X-E5 and skips 9050 search on legacy X-T2`() = runTest {
+        val jpg = FakeMediaFactory.minimalJpeg()
+        val xe5 = FakeFujiCamera(
+            media = mutableListOf(FakeMediaItem(1u, "DSCF0001.JPG", jpg)),
+            model = "X-E5",
+        )
+        FujiWifiSession(xe5.openWifiTransport()).useSession { s ->
+            val info = s.describe(1u)
+            assertEquals("DSCF0001.JPG", info.filename)
+            assertTrue(s.profile.disableObjectProps)
+            assertFalse(Op.GET_OBJECT_PROP_VALUE in xe5.executedOpcodes)
+        }
+
+        val xt2 = FakeFujiCamera(
+            media = mutableListOf(FakeMediaItem(2u, "DSCF0002.JPG", jpg)),
+            model = "X-T2",
+        )
+        FujiWifiSession(xt2.openWifiTransport()).useSession { s ->
+            assertTrue(s.profile.legacyWifiGallery)
+            assertFalse(Op.FUJI_UNKNOWN_9050 in xt2.executedOpcodes)
+            assertFalse(s.profile.supportsWifiOriginal(dev.fujitransfer.core.protocol.ptp.MediaKind.RAF))
+        }
     }
 }

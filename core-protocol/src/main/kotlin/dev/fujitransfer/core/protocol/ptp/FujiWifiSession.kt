@@ -51,13 +51,15 @@ class FujiWifiSession(
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
         }
 
-        val extensionHandle = listOf(0x1000_0001u)
-        val extensionInfo = transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
-        transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
-        val searchMode = transactReady(Op.FUJI_UNKNOWN_9050, emptyList(), maxWaitMs = 8_000)
-        if (searchMode.code == PTP_OK && extensionInfo.code != PTP_OK) {
-            transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
+        if (!profile.legacyWifiGallery) {
+            val extensionHandle = listOf(0x1000_0001u)
+            val extensionInfo = transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
             transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
+            val searchMode = transactReady(Op.FUJI_UNKNOWN_9050, emptyList(), maxWaitMs = 8_000)
+            if (searchMode.code == PTP_OK && extensionInfo.code != PTP_OK) {
+                transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
+                transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
+            }
         }
         channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
         transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)

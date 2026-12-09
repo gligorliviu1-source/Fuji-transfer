@@ -64,6 +64,7 @@ data class FujiExifSummary(
     val captureDateTime: String? = null,
     val filmSimulation: FilmSimulation = FilmSimulation.UNKNOWN,
     val cameraModel: String? = null,
+    val orientation: Int = 1,
     val iso: Int? = null,
     val fNumber: Double? = null,
     val exposureTimeLabel: String? = null,
@@ -80,6 +81,9 @@ data class FujiExifSummary(
  * the leading bytes (typically 64 KiB) of a JPEG or embedded RAF preview.
  */
 object FujiMakerNoteParser {
+    fun parseExifOrientation(bytes: ByteArray): Int =
+        parseJpegHeader(bytes).orientation
+
     fun parseJpegHeader(bytes: ByteArray): FujiExifSummary {
         if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) {
             return FujiExifSummary()
@@ -127,11 +131,15 @@ object FujiMakerNoteParser {
         var exifIfdRel: Int? = null
         var dateTime: String? = null
         var cameraModel: String? = null
+        var orientation = 1
         visitIfd(bytes, start + ifd0Rel, end, littleEndian) { tag, type, count, valueOffset ->
             when (tag) {
                 0x8769 -> exifIfdRel = valueOffset
                 0x0110 -> if (cameraModel == null && type == 2) {
                     cameraModel = readAscii(bytes, start, end, count, valueOffset, littleEndian)
+                }
+                0x0112 -> if (type == 3 && count == 1 && valueOffset in 1..8) {
+                    orientation = valueOffset
                 }
                 0x0132 -> if (dateTime == null && type == 2) {
                     dateTime = readAscii(bytes, start, end, count, valueOffset, littleEndian)
@@ -140,7 +148,11 @@ object FujiMakerNoteParser {
         }
 
         val exifOff = exifIfdRel?.let { start + it }
-            ?: return FujiExifSummary(captureDateTime = dateTime, cameraModel = cameraModel)
+            ?: return FujiExifSummary(
+                captureDateTime = dateTime,
+                cameraModel = cameraModel,
+                orientation = orientation,
+            )
         var dateOriginal: String? = null
         var makerNoteRange: IntRange? = null
         var iso: Int? = null
@@ -178,6 +190,7 @@ object FujiMakerNoteParser {
             captureDateTime = dateOriginal ?: dateTime,
             filmSimulation = mn.filmSimulation,
             cameraModel = cameraModel,
+            orientation = orientation,
             iso = iso,
             fNumber = fNumber,
             exposureTimeLabel = exposureLabel,

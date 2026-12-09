@@ -22,8 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.fujitransfer.data.TransferThroughputState
 import dev.fujitransfer.data.db.TransferJobEntity
 import dev.fujitransfer.data.db.TransferJobStatus
+import java.util.Locale
 
 @Composable
 fun TransferCenterScreen(
@@ -31,6 +33,7 @@ fun TransferCenterScreen(
     onOpenUri: (String, String) -> Unit,
 ) {
     val jobs by viewModel.transferJobs.collectAsState()
+    val throughput by viewModel.transferThroughput.collectAsState()
 
     Column(
         modifier = Modifier
@@ -39,6 +42,16 @@ fun TransferCenterScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Transfer Queue", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+        if (throughput.activeJobId != null && throughput.bytesPerSecond > 0L) {
+            val etaPart = throughput.batchEtaSeconds?.let { " • ~${formatEta(it)} left" } ?: ""
+            Text(
+                text = "Speed: ${formatSpeed(throughput.bytesPerSecond)}$etaPart (${formatBytes(throughput.batchRemainingBytes)} remaining)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+            )
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { viewModel.resumeQueue() }) { Text("Resume") }
@@ -56,7 +69,11 @@ fun TransferCenterScreen(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(jobs, key = { it.id }) { job ->
-                    TransferJobCard(job = job, onOpenUri = onOpenUri)
+                    TransferJobCard(
+                        job = job,
+                        throughput = if (throughput.activeJobId == job.id) throughput else null,
+                        onOpenUri = onOpenUri,
+                    )
                 }
             }
         }
@@ -66,6 +83,7 @@ fun TransferCenterScreen(
 @Composable
 private fun TransferJobCard(
     job: TransferJobEntity,
+    throughput: TransferThroughputState?,
     onOpenUri: (String, String) -> Unit,
 ) {
     val progress = if (job.expectedBytes > 0L) {
@@ -95,8 +113,12 @@ private fun TransferJobCard(
                 }
             }
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            val speedSuffix = if (throughput != null && throughput.bytesPerSecond > 0L) {
+                val eta = throughput.etaSeconds?.let { " • ~${formatEta(it)}" } ?: ""
+                " • ${formatSpeed(throughput.bytesPerSecond)}$eta"
+            } else ""
             Text(
-                "${formatBytes(job.bytesWritten)} / ${formatBytes(job.expectedBytes)}",
+                "${formatBytes(job.bytesWritten)} / ${formatBytes(job.expectedBytes)}$speedSuffix",
                 style = MaterialTheme.typography.labelSmall,
             )
             job.failureReason?.let {
@@ -109,7 +131,25 @@ private fun TransferJobCard(
 private fun formatBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
     val kb = bytes / 1024.0
-    if (kb < 1024.0) return "%.1f KB".format(kb)
+    if (kb < 1024.0) return "%.1f KB".format(Locale.US, kb)
     val mb = kb / 1024.0
-    return "%.2f MB".format(mb)
+    return "%.2f MB".format(Locale.US, mb)
+}
+
+internal fun formatSpeed(bytesPerSecond: Long): String {
+    if (bytesPerSecond < 1024L) return "$bytesPerSecond B/s"
+    val kb = bytesPerSecond / 1024.0
+    if (kb < 1024.0) return "%.0f KB/s".format(Locale.US, kb)
+    val mb = kb / 1024.0
+    return "%.1f MB/s".format(Locale.US, mb)
+}
+
+internal fun formatEta(seconds: Long): String {
+    if (seconds < 60L) return "${seconds}s"
+    val mins = seconds / 60L
+    val remSec = seconds % 60L
+    if (mins < 60L) return "${mins}m ${remSec}s"
+    val hrs = mins / 60L
+    val remMin = mins % 60L
+    return "${hrs}h ${remMin}m"
 }

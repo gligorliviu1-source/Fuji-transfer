@@ -5,6 +5,7 @@ import dev.fujitransfer.core.protocol.error.ProtocolFailure
 import dev.fujitransfer.core.protocol.metadata.FujiExifSummary
 import dev.fujitransfer.core.protocol.metadata.FujiMakerNoteParser
 import dev.fujitransfer.core.protocol.profile.CameraCapabilityProfile
+import dev.fujitransfer.core.protocol.profile.CameraModelRegistry
 import dev.fujitransfer.core.protocol.transfer.MediaValidation
 import dev.fujitransfer.core.protocol.transfer.RafPreviewExtractor
 import java.io.Closeable
@@ -17,10 +18,12 @@ import kotlinx.coroutines.withContext
 
 abstract class FujiCardSession(
     protected var transport: PtpByteTransport,
-    val profile: CameraCapabilityProfile,
+    initialProfile: CameraCapabilityProfile,
     val wifi: Boolean,
     protected val clock: TimeSource = TimeSource.Monotonic,
 ) : Closeable {
+    var profile: CameraCapabilityProfile = initialProfile
+        protected set
     protected var channel = PtpChannel(transport, clock)
     protected val wire = Mutex()
 
@@ -28,7 +31,7 @@ abstract class FujiCardSession(
     private var opened = false
     private var closed = false
     private var primedHandle: UInt? = null
-    private var objectPropsDisabled = false
+    private var objectPropsDisabled = initialProfile.disableObjectProps
     private var datePropDisabled = false
 
     var deviceInfo: PtpDeviceInfo? = null
@@ -85,6 +88,10 @@ abstract class FujiCardSession(
         val infoReply = channel.transact(Op.GET_DEVICE_INFO, timeoutMs = 5_000)
         if (infoReply.code == PTP_OK && infoReply.bytes.isNotEmpty()) {
             deviceInfo = runCatching { parseDeviceInfo(infoReply.bytes) }.getOrNull()
+            profile = CameraModelRegistry.resolve(deviceInfo, profile)
+            if (profile.disableObjectProps) {
+                objectPropsDisabled = true
+            }
         }
     }
 

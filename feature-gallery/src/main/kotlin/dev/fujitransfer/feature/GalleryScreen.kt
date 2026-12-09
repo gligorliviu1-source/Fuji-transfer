@@ -1,6 +1,5 @@
 package dev.fujitransfer.feature
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +57,10 @@ import androidx.compose.ui.unit.dp
 import dev.fujitransfer.core.protocol.metadata.FilmSimulation
 import dev.fujitransfer.data.ConnectionState
 import dev.fujitransfer.data.FrameGroupItem
+import dev.fujitransfer.data.media.MediaSubfolderFormatter
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -185,6 +188,8 @@ fun GalleryScreen(
                 }
             }
 
+            val sections = remember(groups) { groupByDateSection(groups) }
+
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 116.dp),
                 contentPadding = PaddingValues(8.dp),
@@ -192,18 +197,32 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(groups, key = { it.group.baseName }) { item ->
-                    GalleryGroupTile(
-                        item = item,
-                        selected = item.group.baseName in selected,
-                        onVisible = { viewModel.prioritizeHandle(item.group.primary.handle) },
-                        loadThumbnail = { viewModel.loadThumbnail(item.group.primary.handle) },
-                        onClick = {
-                            if (selected.isNotEmpty()) viewModel.toggleSelect(item.group.baseName)
-                            else onOpenViewer(item.group.baseName)
-                        },
-                        onLongClick = { viewModel.toggleSelect(item.group.baseName) },
-                    )
+                sections.forEach { (sectionTitle, sectionItems) ->
+                    item(
+                        key = "header_$sectionTitle",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
+                        Text(
+                            text = sectionTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                        )
+                    }
+                    items(sectionItems, key = { it.group.baseName }) { item ->
+                        GalleryGroupTile(
+                            item = item,
+                            selected = item.group.baseName in selected,
+                            onVisible = { viewModel.prioritizeHandle(item.group.primary.handle) },
+                            loadThumbnail = { viewModel.loadThumbnail(item.group.primary.handle) },
+                            onClick = {
+                                if (selected.isNotEmpty()) viewModel.toggleSelect(item.group.baseName)
+                                else onOpenViewer(item.group.baseName)
+                            },
+                            onLongClick = { viewModel.toggleSelect(item.group.baseName) },
+                        )
+                    }
                 }
             }
         }
@@ -222,12 +241,12 @@ private fun GalleryGroupTile(
 ) {
     var bitmap by remember(item.group.primary.handle) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(item.group.primary.handle) {
+    LaunchedEffect(item.group.primary.handle, item.exif.orientation) {
         onVisible()
         val bytes = loadThumbnail()
         if (bytes != null) {
             bitmap = withContext(Dispatchers.Default) {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                OrientedBitmapDecoder.decode(bytes, fallbackOrientation = item.exif.orientation)
             }
         }
     }
@@ -310,4 +329,25 @@ private fun GalleryGroupTile(
             }
         }
     }
+}
+
+internal fun groupByDateSection(groups: List<FrameGroupItem>): List<Pair<String, List<FrameGroupItem>>> {
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val cal = Calendar.getInstance()
+    val today = fmt.format(cal.time)
+    cal.add(Calendar.DAY_OF_YEAR, -1)
+    val yesterday = fmt.format(cal.time)
+
+    val bucketed = LinkedHashMap<String, MutableList<FrameGroupItem>>()
+    for (item in groups) {
+        val dateStr = MediaSubfolderFormatter.extractDateFolder(item.captureDateTime)
+        val label = when (dateStr) {
+            null -> "Other"
+            today -> "Today"
+            yesterday -> "Yesterday"
+            else -> dateStr
+        }
+        bucketed.getOrPut(label) { mutableListOf() }.add(item)
+    }
+    return bucketed.entries.map { it.key to it.value }
 }

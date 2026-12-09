@@ -64,4 +64,17 @@ class GalleryFilteringTests {
         assertEquals(listOf(2u), GalleryFilterLogic.resolveHandles(sample, selected, PairImportChoice.RAW_ONLY))
         assertEquals(listOf(1u, 2u), GalleryFilterLogic.resolveHandles(sample, selected, PairImportChoice.BOTH))
     }
+
+    @Test
+    fun `groups gallery items into date sections and formats speed and eta`() {
+        val sections = groupByDateSection(sample)
+        assertEquals(2, sections.size)
+        assertEquals(listOf("DSCF0001"), sections[0].second.map { it.group.baseName })
+        assertEquals("2026-12-08", sections[1].first)
+
+        assertEquals("10.0 MB/s", formatSpeed(10L * 1024L * 1024L))
+        assertEquals("500 KB/s", formatSpeed(500L * 1024L))
+        assertEquals("45s", formatEta(45))
+        assertEquals("2m 10s", formatEta(130))
+    }
 }

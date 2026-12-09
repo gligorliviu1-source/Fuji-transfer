@@ -11,6 +11,7 @@ import dev.fujitransfer.data.CameraMedia
 import dev.fujitransfer.data.ConnectionState
 import dev.fujitransfer.data.FrameGroupItem
 import dev.fujitransfer.data.FujiTransferRepository
+import dev.fujitransfer.data.TransferThroughputState
 import dev.fujitransfer.data.db.CameraProfileEntity
 import dev.fujitransfer.data.db.TransferJobEntity
 import dev.fujitransfer.data.db.TransferJobStatus
@@ -110,6 +111,8 @@ class FujiTransferViewModel(
 
     val transferJobs: StateFlow<List<TransferJobEntity>> = repository.transferJobs
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val transferThroughput: StateFlow<TransferThroughputState> = repository.transferThroughput
 
     val activeJobCount: StateFlow<Int> = transferJobs.map { list ->
         list.count {

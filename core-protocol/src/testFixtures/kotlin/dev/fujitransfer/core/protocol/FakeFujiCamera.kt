@@ -35,8 +35,9 @@ object FakeMediaFactory {
         paddingBytes: Int = 64,
         iso: Int? = null,
         dynamicRange: Int? = null,
+        orientation: Int? = null,
     ): ByteArray {
-        val tiff = buildExifTiff(filmMode, saturation, dateTimeOriginal, iso, dynamicRange)
+        val tiff = buildExifTiff(filmMode, saturation, dateTimeOriginal, iso, dynamicRange, orientation)
         val app1Len = 2 + 6 + tiff.size
         val out = ByteArrayOutputStream()
         out.write(0xFF); out.write(0xD8) // SOI
@@ -74,6 +75,7 @@ object FakeMediaFactory {
         dateTimeOriginal: String,
         iso: Int?,
         dynamicRange: Int?,
+        orientation: Int?,
     ): ByteArray {
         val out = ByteArrayOutputStream()
         // Little-endian TIFF header
@@ -81,9 +83,13 @@ object FakeMediaFactory {
         out.write(0x2A); out.write(0x00)
         out.write(0x08); out.write(0x00); out.write(0x00); out.write(0x00) // IFD0 at 8
 
-        // IFD0: 1 entry (0x8769 ExifIFD) -> 2 + 12 + 4 = 18 bytes -> ExifIFD at 26
-        val exifIfdOffset = 8 + 18
-        writeU16LE(out, 1)
+        // IFD0: 1 or 2 entries (0x0112 Orientation optional, 0x8769 ExifIFD)
+        val ifd0Count = if (orientation != null) 2 else 1
+        val exifIfdOffset = 8 + 2 + ifd0Count * 12 + 4
+        writeU16LE(out, ifd0Count)
+        if (orientation != null) {
+            writeIfdEntryLE(out, 0x0112, 3, 1, orientation)
+        }
         writeIfdEntryLE(out, 0x8769, 4, 1, exifIfdOffset)
         writeU32LE(out, 0)
 

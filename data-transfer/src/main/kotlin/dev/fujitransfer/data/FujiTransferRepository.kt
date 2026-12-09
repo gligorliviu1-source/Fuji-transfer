@@ -79,6 +79,14 @@ data class FrameGroupItem(
     val storageId: UInt = 0u,
 )
 
+data class TransferThroughputState(
+    val activeJobId: Long? = null,
+    val bytesPerSecond: Long = 0L,
+    val etaSeconds: Long? = null,
+    val batchRemainingBytes: Long = 0L,
+    val batchEtaSeconds: Long? = null,
+)
+
 class FujiTransferRepository(
     private val db: FujiTransferDatabase,
     private val mediaPublisher: MediaPublisher,
@@ -103,6 +111,9 @@ class FujiTransferRepository(
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _transferThroughput = MutableStateFlow(TransferThroughputState())
+    val transferThroughput: StateFlow<TransferThroughputState> = _transferThroughput.asStateFlow()
 
     private val _catalogMap = MutableStateFlow<Map<UInt, CatalogEntry>>(emptyMap())
     private val _importedKeys = MutableStateFlow<Set<String>>(emptySet())
@@ -435,6 +446,7 @@ class FujiTransferRepository(
     fun pauseQueue() {
         pauseRequested.set(true)
         transferJob?.cancel()
+        _transferThroughput.value = TransferThroughputState()
         scope.launch { db.transferJobs().pauseActive() }
     }
 
@@ -449,6 +461,7 @@ class FujiTransferRepository(
     fun cancelAllJobs() {
         pauseRequested.set(true)
         transferJob?.cancel()
+        _transferThroughput.value = TransferThroughputState()
         scope.launch { db.transferJobs().cancelAllActive() }
     }
 
@@ -473,7 +486,7 @@ class FujiTransferRepository(
                 runCatching { session.startOriginalReads(handles) }
             }
 
-            for (job in pending) {
+            for ((index, job) in pending.withIndex()) {
                 if (pauseRequested.get()) break
                 val latest = db.transferJobs().findById(job.id) ?: continue
                 if (latest.status == TransferJobStatus.CANCELLED.name ||
@@ -487,11 +500,16 @@ class FujiTransferRepository(
                 val targetHandle = catalogMatch?.handle ?: job.handle.toUInt()
                 val expectedBytes = catalogMatch?.sizeBytes ?: job.expectedBytes
                 val chunkBytes = if (session.wifi) session.profile.wifiPartialChunkBytes else session.profile.usbPartialChunkBytes
+                val subsequentBytes = pending.drop(index + 1).sumOf { (it.expectedBytes - it.bytesWritten).coerceAtLeast(0L) }
 
                 db.transferJobs().updateStatus(job.id, TransferJobStatus.IN_PROGRESS.name)
                 try {
                     mediaPublisher.requirePublicationSpace(kind, expectedBytes)
                     val partFile = File(job.partPath)
+                    var lastSampleTimeNs = System.nanoTime()
+                    var lastSampleBytes = if (partFile.exists()) PartFileTransfer.alignDown512(partFile.length()) else 0L
+                    var smoothedBps = _transferThroughput.value.bytesPerSecond.toDouble()
+
                     val transferResult = PartFileTransfer.download(
                         partFile = partFile,
                         kind = kind,
@@ -501,8 +519,27 @@ class FujiTransferRepository(
                             if (pauseRequested.get()) throw CancellationException("Paused")
                             session.partialObject(targetHandle, offset, length)
                         },
-                        onProgress = { written, _ ->
+                        onProgress = { written, total ->
                             db.transferJobs().updateProgress(job.id, written, TransferJobStatus.IN_PROGRESS.name)
+                            val nowNs = System.nanoTime()
+                            val dtNs = nowNs - lastSampleTimeNs
+                            val delta = written - lastSampleBytes
+                            if (dtNs >= 250_000_000L && delta > 0L) {
+                                val instantBps = (delta.toDouble() * 1_000_000_000.0) / dtNs.toDouble()
+                                smoothedBps = if (smoothedBps <= 0.0) instantBps else (smoothedBps * 0.6 + instantBps * 0.4)
+                                lastSampleTimeNs = nowNs
+                                lastSampleBytes = written
+                                val bps = smoothedBps.toLong().coerceAtLeast(1L)
+                                val jobRem = ((total ?: expectedBytes) - written).coerceAtLeast(0L)
+                                val batchRem = jobRem + subsequentBytes
+                                _transferThroughput.value = TransferThroughputState(
+                                    activeJobId = job.id,
+                                    bytesPerSecond = bps,
+                                    etaSeconds = jobRem / bps,
+                                    batchRemainingBytes = batchRem,
+                                    batchEtaSeconds = batchRem / bps,
+                                )
+                            }
                         },
                     )
                     val entry = _catalogMap.value[targetHandle]
@@ -535,6 +572,7 @@ class FujiTransferRepository(
                     db.transferJobs().updateStatus(job.id, TransferJobStatus.FAILED.name, t.message)
                 }
             }
+            _transferThroughput.value = TransferThroughputState()
         }
     }
 
@@ -545,6 +583,7 @@ class FujiTransferRepository(
         activeProfileKey = null
         activeCameraName = null
         _catalogMap.value = emptyMap()
+        _transferThroughput.value = TransferThroughputState()
         _connectionState.value = ConnectionState.Disconnected
     }
 

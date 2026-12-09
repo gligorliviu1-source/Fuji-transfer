@@ -1,6 +1,5 @@
 package dev.fujitransfer.feature
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -46,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -216,7 +214,7 @@ private fun ViewerPage(
         val bytes = loadFull() ?: loadThumb()
         previewBitmap = bytes?.let {
             withContext(Dispatchers.Default) {
-                BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap()
+                OrientedBitmapDecoder.decode(it, fallbackOrientation = item.exif.orientation)
             }
         }
         loading = false

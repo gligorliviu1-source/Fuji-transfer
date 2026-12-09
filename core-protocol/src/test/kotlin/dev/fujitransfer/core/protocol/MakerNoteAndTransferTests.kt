@@ -18,16 +18,19 @@ class MakerNoteAndTransferTests {
     @Test
     fun `parses color and bw film simulations and recipe details from maker note`() {
         val reala = FujiMakerNoteParser.parseJpegHeader(
-            FakeMediaFactory.minimalJpeg(filmMode = 0xB00, iso = 800, dynamicRange = 4),
+            FakeMediaFactory.minimalJpeg(filmMode = 0xB00, iso = 800, dynamicRange = 4, orientation = 6),
         )
         assertEquals(FilmSimulation.REALA_ACE, reala.filmSimulation)
         assertEquals(800, reala.iso)
         assertEquals("DR400", reala.dynamicRange)
+        assertEquals(6, reala.orientation)
+        assertEquals(6, FujiMakerNoteParser.parseExifOrientation(FakeMediaFactory.minimalJpeg(orientation = 6)))
 
         val acrosR = FujiMakerNoteParser.parseJpegHeader(
             FakeMediaFactory.minimalJpeg(filmMode = null, saturation = 0x501),
         )
         assertEquals(FilmSimulation.ACROS_R, acrosR.filmSimulation)
+        assertEquals(1, acrosR.orientation)
     }
 
     @Test
