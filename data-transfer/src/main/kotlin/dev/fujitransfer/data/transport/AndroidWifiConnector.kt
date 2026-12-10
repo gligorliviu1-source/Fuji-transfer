@@ -1,5 +1,7 @@
 package dev.fujitransfer.data.transport
 
+import android.net.LinkProperties
+import kotlinx.coroutines.withTimeoutOrNull
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.MacAddress
@@ -95,29 +97,60 @@ class AndroidWifiConnector(private val context: Context) : CameraNetworkConnecto
      * Binds to an already-connected Wi-Fi network (such as a manually joined Fujifilm AP)
      * without invoking WifiNetworkSpecifier or BLE wake.
      */
-    suspend fun openCurrentWifiNetwork(): CameraWifiNetwork {
+        suspend fun openCurrentWifiNetwork(): CameraWifiNetwork {
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
-        val ready = CompletableDeferred<Network>()
+        val ready = CompletableDeferred<Pair<Network, String?>>()
+        var sawInternetWifi = false
+        val lock = Any()
+        val capsByNet = mutableMapOf<Network, NetworkCapabilities>()
+        val linksByNet = mutableMapOf<Network, LinkProperties>()
+
+        fun maybeComplete(network: Network) {
+            val caps = synchronized(lock) { capsByNet[network] } ?: return
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                sawInternetWifi = true
+                return
+            }
+            val lp = synchronized(lock) { linksByNet[network] } ?: return
+            val gateway = (lp.dhcpServerAddress as? Inet4Address)?.hostAddress
+                ?: lp.routes.firstOrNull { it.isDefaultRoute }
+                    ?.let { it.gateway as? Inet4Address }
+                    ?.hostAddress
+            ready.complete(network to gateway)
+        }
+
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                ready.complete(network)
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                synchronized(lock) { capsByNet[network] = networkCapabilities }
+                maybeComplete(network)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                synchronized(lock) { linksByNet[network] = linkProperties }
+                maybeComplete(network)
             }
         }
 
         connectivity.registerNetworkCallback(request, callback)
-        val network = try {
-            withTimeout(4_000) { ready.await() }
+        val (network, gatewayIp) = try {
+            withTimeoutOrNull(4_000) { ready.await() }
+                ?: run {
+                    runCatching { connectivity.unregisterNetworkCallback(callback) }
+                    val msg = if (sawInternetWifi) {
+                        "Phone is still on an internet Wi-Fi network. Join the FUJIFILM camera AP in Android Wi-Fi settings and tap 'Keep / Use without internet'."
+                    } else {
+                        "Not connected to a camera Wi-Fi network. Join the camera AP in Android Wi-Fi settings first."
+                    }
+                    throw ProtocolFailure(FailureReason.WIFI_ASSOCIATION_FAILED, message = msg)
+                }
         } catch (t: Throwable) {
             runCatching { connectivity.unregisterNetworkCallback(callback) }
-            throw ProtocolFailure(
-                FailureReason.WIFI_ASSOCIATION_FAILED,
-                message = "Not connected to a camera Wi-Fi network. Join the camera AP in Android Wi-Fi settings first.",
-                cause = t,
-            )
+            if (t is ProtocolFailure) throw t
+            throw ProtocolFailure(FailureReason.WIFI_ASSOCIATION_FAILED, cause = t)
         }
 
         @Suppress("DEPRECATION")
@@ -132,6 +165,7 @@ class AndroidWifiConnector(private val context: Context) : CameraNetworkConnecto
             callback = callback,
             network = network,
             wifiLock = wifiLock,
+            overrideHost = gatewayIp,
         )
     }
 }
@@ -141,22 +175,32 @@ private class BoundCameraWifiNetwork(
     private val callback: ConnectivityManager.NetworkCallback,
     private val network: Network,
     private val wifiLock: WifiManager.WifiLock?,
+    private val overrideHost: String? = null,
 ) : CameraWifiNetwork {
     override suspend fun openSocket(host: String, port: Int, timeoutMs: Int): PtpByteTransport =
         withContext(Dispatchers.IO) {
+            val targetHost = overrideHost ?: host
             val socket = network.socketFactory.createSocket()
             try {
+                network.bindSocket(socket)
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 socket.soTimeout = timeoutMs
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                socket.connect(InetSocketAddress(targetHost, port), timeoutMs)
                 SocketPtpByteTransport(socket)
             } catch (_: SocketTimeoutException) {
                 runCatching { socket.close() }
-                throw ProtocolFailure(FailureReason.TCP_TIMEOUT)
+                throw ProtocolFailure(
+                    FailureReason.TCP_TIMEOUT,
+                    message = "Timed out connecting to $targetHost:$port",
+                )
             } catch (io: IOException) {
                 runCatching { socket.close() }
-                throw ProtocolFailure(FailureReason.TCP_CONNECT_FAILED, cause = io)
+                throw ProtocolFailure(
+                    FailureReason.TCP_CONNECT_FAILED,
+                    message = "Failed connecting to $targetHost:$port: ${io.message}",
+                    cause = io,
+                )
             }
         }
 
@@ -166,40 +210,5 @@ private class BoundCameraWifiNetwork(
     }
 }
 
-private class SocketPtpByteTransport(private val socket: Socket) : PtpByteTransport {
-    private val input = socket.getInputStream()
-    private val output = socket.getOutputStream()
-
-    override val localIpv4: UInt
-        get() {
-            val addr = socket.localAddress as? Inet4Address ?: return 0u
-            val b = addr.address
-            return ((b[0].toInt() and 0xFF) or
-                ((b[1].toInt() and 0xFF) shl 8) or
-                ((b[2].toInt() and 0xFF) shl 16) or
-                ((b[3].toInt() and 0xFF) shl 24)).toUInt()
-        }
-
-    override suspend fun writeAll(bytes: ByteArray, timeoutMs: Int) = withContext(Dispatchers.IO) {
-        socket.soTimeout = timeoutMs
-        output.write(bytes)
-        output.flush()
-    }
-
-    override suspend fun readExact(length: Int, timeoutMs: Int): ByteArray = withContext(Dispatchers.IO) {
-        if (length == 0) return@withContext ByteArray(0)
-        socket.soTimeout = timeoutMs
-        val buf = ByteArray(length)
-        var offset = 0
-        while (offset < length) {
-            val read = input.read(buf, offset, length - offset)
-            if (read < 0) break
-            offset += read
-        }
-        if (offset == length) buf else buf.copyOf(offset)
-    }
-
-    override fun close() {
-        runCatching { socket.close() }
     }
 }
