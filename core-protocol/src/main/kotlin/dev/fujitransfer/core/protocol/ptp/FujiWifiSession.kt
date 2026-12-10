@@ -161,14 +161,17 @@ class FujiWifiSession(
     }
 
 
-    private suspend fun enterOriginal() {
-        if (mode == Mode.ORIGINAL) return
-        invalidateCursor()
-        mode = Mode.UNKNOWN
-        set(Prop.REAL_SIZE, 1)
-        set(Prop.COMPRESSION, 2)
-        mode = Mode.ORIGINAL
-    }
+     private suspend fun enterOriginal() {
+     if (mode == Mode.ORIGINAL) return
+     invalidateCursor()
+     mode = Mode.UNKNOWN
+     val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(1))
+     if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
+     val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(2))
+     if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+     mode = Mode.ORIGINAL
+ }
+
 
     suspend fun resizedPreview(handle: UInt, resizeRate: Int = 0): ByteArray = wire.withLock {
         requireOpen()
