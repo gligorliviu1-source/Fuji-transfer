@@ -23,6 +23,7 @@ class FujiWifiLink(
     private val profile: CameraCapabilityProfile = CameraCapabilityProfile(),
     private val clientName: String = FujiBleWorkflow.CLIENT_NAME,
     private val clock: TimeSource = TimeSource.Monotonic,
+    private val onTrace: (String) -> Unit = {},
 ) {
     constructor(
         gatt: GattTransport,
@@ -31,12 +32,14 @@ class FujiWifiLink(
         profile: CameraCapabilityProfile = CameraCapabilityProfile(),
         clientName: String = FujiBleWorkflow.CLIENT_NAME,
         clock: TimeSource = TimeSource.Monotonic,
+        onTrace: (String) -> Unit = {},
     ) : this(
         bleWorkflow = FujiBleWorkflow(gatt, basicToken, clientName, clock),
         networkConnector = networkConnector,
         profile = profile,
         clientName = clientName,
         clock = clock,
+        onTrace = onTrace,
     )
 
     suspend fun <T> useSession(block: suspend (FujiWifiSession) -> T): T {
@@ -54,6 +57,7 @@ class FujiWifiLink(
                 clientName = clientName,
                 clock = clock,
                 reopenTransport = { net.openSocket(FujiWifiSession.HOST, FujiWifiSession.PORT, 8_000) },
+                onTrace = onTrace,
             )
             session = wifiSession
             wifiSession.useSession { block(wifiSession) }
@@ -72,6 +76,7 @@ class FujiWifiDirectLink(
     private val profile: CameraCapabilityProfile = CameraCapabilityProfile(),
     private val clientName: String = FujiBleWorkflow.CLIENT_NAME,
     private val clock: TimeSource = TimeSource.Monotonic,
+    private val onTrace: (String) -> Unit = {},
 ) {
     suspend fun <T> useSession(block: suspend (FujiWifiSession) -> T): T {
         var wifiNetwork: CameraWifiNetwork? = null
@@ -86,6 +91,7 @@ class FujiWifiDirectLink(
                 clientName = clientName,
                 clock = clock,
                 reopenTransport = { net.openSocket(FujiWifiSession.HOST, FujiWifiSession.PORT, 8_000) },
+                onTrace = onTrace,
             )
             session = wifiSession
             wifiSession.useSession { block(wifiSession) }
