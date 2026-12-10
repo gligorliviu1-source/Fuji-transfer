@@ -187,7 +187,12 @@ class FujiTransferRepository(
                 _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_BLE, stageMsg)
                 diagnostics.log("wifi_connect_start", detail = "profile=$profileKey kind=$bleProfileKind attempt=$attempt")
                 try {
-                    val link = FujiWifiLink(currentWorkflow, networkConnector)
+                   val link = FujiWifiLink(
+    bleWorkflow = currentWorkflow,
+    networkConnector = networkConnector,
+    onTrace = { msg -> diagnostics.log("wifi_trace", detail = msg) },
+)
+
                     link.useSession { wifiSession ->
                         db.cameraProfiles().upsert(
                             CameraProfileEntity(
@@ -240,7 +245,11 @@ class FujiTransferRepository(
             _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_DIRECT, "Connecting to 192.168.0.1")
             diagnostics.log("wifi_direct_start", detail = "profile=$profileKey")
             try {
-                val link = FujiWifiDirectLink(openDirectNetwork)
+                val link = FujiWifiDirectLink(
+    openDirectNetwork = openDirectNetwork,
+    onTrace = { msg -> diagnostics.log("wifi_trace", detail = msg) },
+)
+
                 link.useSession { wifiSession ->
                     db.cameraProfiles().upsert(
                         CameraProfileEntity(
