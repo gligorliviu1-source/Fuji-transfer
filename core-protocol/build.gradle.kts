@@ -13,3 +13,12 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testFixturesImplementation(libs.coroutines.core)
 }
+tasks.withType<Test> {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showExceptions = true
+        showCauses = true
+        showStackTraces = true
+    }
+}
