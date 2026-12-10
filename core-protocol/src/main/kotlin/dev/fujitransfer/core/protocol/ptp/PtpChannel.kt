@@ -90,26 +90,44 @@ class PtpChannel(
         var payload = ByteArray(0)
         while (true) {
             val header = transport.readExact(12, timeoutMs)
-            if (header.size != 12) throw ProtocolFailure(FailureReason.BAD_PACKET)
+            if (header.isEmpty()) {
+                throw ProtocolFailure(
+                    FailureReason.TCP_DISCONNECTED,
+                    message = "Camera closed connection awaiting 0x${expectedOp.toString(16)}",
+                )
+            }
+            if (header.size != 12) {
+                throw ProtocolFailure(
+                    FailureReason.BAD_PACKET,
+                    message = "Truncated PTP header (${header.size}/12) for 0x${expectedOp.toString(16)}",
+                )
+            }
             val length = header.u32(0).toLong()
             val type = header.u16(4)
             val code = header.u16(6)
             val txId = header.u32(8)
 
             if (length < 12L || length > 12L + MAX_PACKET_DATA) {
-                throw ProtocolFailure(FailureReason.BAD_PACKET)
+                throw ProtocolFailure(
+                    FailureReason.BAD_PACKET,
+                    message = "Invalid PTP length=$length type=$type op=0x${expectedOp.toString(16)}",
+                )
             }
             val bodyLen = (length - 12L).toInt()
             val body = if (bodyLen > 0) {
                 transport.readExact(bodyLen, timeoutMs).also {
-                    if (it.size != bodyLen) throw ProtocolFailure(FailureReason.BAD_PACKET)
+                    if (it.size != bodyLen) {
+                        throw ProtocolFailure(
+                            FailureReason.BAD_PACKET,
+                            message = "Truncated PTP body (${it.size}/$bodyLen) for 0x${expectedOp.toString(16)}",
+                        )
+                    }
                 }
             } else {
                 ByteArray(0)
             }
 
             if (type == TYPE_EVENT) {
-                // Asynchronous camera event frame; skip and keep reading for our txId
                 continue
             }
             if (txId != expectedTx) {
@@ -130,12 +148,18 @@ class PtpChannel(
                 }
                 TYPE_RESPONSE -> {
                     if (body.size % 4 != 0 || body.size > 20) {
-                        throw ProtocolFailure(FailureReason.BAD_PACKET)
+                        throw ProtocolFailure(
+                            FailureReason.BAD_PACKET,
+                            message = "Invalid response param size=${body.size} op=0x${expectedOp.toString(16)}",
+                        )
                     }
                     val params = List(body.size / 4) { i -> body.u32(i * 4) }
                     return PtpReply(code = code, params = params, bytes = payload)
                 }
-                else -> throw ProtocolFailure(FailureReason.BAD_PACKET)
+                else -> throw ProtocolFailure(
+                    FailureReason.BAD_PACKET,
+                    message = "Unknown PTP container type=$type op=0x${expectedOp.toString(16)}",
+                )
             }
         }
     }
