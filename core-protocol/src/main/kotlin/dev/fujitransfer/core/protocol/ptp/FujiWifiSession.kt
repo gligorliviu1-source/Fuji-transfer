@@ -144,14 +144,17 @@ class FujiWifiSession(
         enterOriginal()
     }
 
-    override suspend fun enterCatalog() {
+        override suspend fun enterCatalog() {
         if (mode == Mode.CATALOG) return
         invalidateCursor()
         mode = Mode.UNKNOWN
-        set(Prop.COMPRESSION, 0)
-        set(Prop.REAL_SIZE, 0)
+        val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(0))
+        if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+        val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(0))
+        if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
         mode = Mode.CATALOG
     }
+
 
     private suspend fun enterOriginal() {
         if (mode == Mode.ORIGINAL) return
