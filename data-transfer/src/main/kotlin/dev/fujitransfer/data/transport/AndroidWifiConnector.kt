@@ -10,6 +10,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.os.PatternMatcher
 import dev.fujitransfer.core.protocol.ble.CameraWifiCredentials
 import dev.fujitransfer.core.protocol.error.FailureReason
 import dev.fujitransfer.core.protocol.error.ProtocolFailure
@@ -25,7 +26,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 
 class AndroidWifiConnector(private val context: Context) : CameraNetworkConnector {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -43,11 +43,44 @@ class AndroidWifiConnector(private val context: Context) : CameraNetworkConnecto
                 specifierBuilder.setBssid(it)
             }
         }
+        return requestSpecifierNetwork(specifierBuilder.build(), "FujiTransfer:CameraAp")
+    }
 
+    /**
+     * Uses an already-connected unvalidated Wi-Fi AP if present, otherwise opens Android's
+     * WifiNetworkSpecifier picker for open "FUJIFILM-*" camera hotspots (e.g. X-T2).
+     */
+    suspend fun openCurrentWifiNetwork(): CameraWifiNetwork {
+        @Suppress("DEPRECATION")
+        for (net in connectivity.allNetworks) {
+            val caps = connectivity.getNetworkCapabilities(net) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                val gatewayIp = extractGatewayIp(connectivity.getLinkProperties(net))
+                return BoundCameraWifiNetwork(
+                    connectivity = connectivity,
+                    callback = null,
+                    network = net,
+                    wifiLock = acquireWifiLock("FujiTransfer:DirectWifi"),
+                    overrideHost = gatewayIp,
+                )
+            }
+        }
+
+        val specifier = WifiNetworkSpecifier.Builder()
+            .setSsidPattern(PatternMatcher("FUJIFILM-", PatternMatcher.PATTERN_PREFIX))
+            .build()
+        return requestSpecifierNetwork(specifier, "FujiTransfer:DirectWifi")
+    }
+
+    private suspend fun requestSpecifierNetwork(
+        specifier: WifiNetworkSpecifier,
+        lockTag: String,
+    ): CameraWifiNetwork {
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .setNetworkSpecifier(specifierBuilder.build())
+            .setNetworkSpecifier(specifier)
             .build()
 
         val ready = CompletableDeferred<Network>()
@@ -58,7 +91,10 @@ class AndroidWifiConnector(private val context: Context) : CameraNetworkConnecto
 
             override fun onUnavailable() {
                 ready.completeExceptionally(
-                    ProtocolFailure(FailureReason.WIFI_ASSOCIATION_FAILED, message = "Camera Wi-Fi unavailable"),
+                    ProtocolFailure(
+                        FailureReason.WIFI_ASSOCIATION_FAILED,
+                        message = "Camera Wi-Fi unavailable or cancelled. Make sure WIRELESS COMMUNICATION is open on the camera.",
+                    ),
                 )
             }
 
@@ -78,112 +114,41 @@ class AndroidWifiConnector(private val context: Context) : CameraNetworkConnecto
             throw ProtocolFailure(FailureReason.WIFI_ASSOCIATION_FAILED, cause = t)
         }
 
-        @Suppress("DEPRECATION")
-        val lockMode = if (Build.VERSION.SDK_INT >= 29) {
-            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        } else {
-            WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        }
-        val wifiLock = wifiManager?.createWifiLock(lockMode, "FujiTransfer:CameraAp")?.apply {
-            setReferenceCounted(false)
-            acquire()
-        }
-
+        val gatewayIp = extractGatewayIp(connectivity.getLinkProperties(network))
         return BoundCameraWifiNetwork(
             connectivity = connectivity,
             callback = callback,
             network = network,
-            wifiLock = wifiLock,
+            wifiLock = acquireWifiLock(lockTag),
+            overrideHost = gatewayIp,
         )
     }
 
-    /**
-     * Binds to an already-connected no-internet Wi-Fi network (such as a manually joined Fujifilm AP)
-     * without invoking WifiNetworkSpecifier or BLE wake.
-     */
-    suspend fun openCurrentWifiNetwork(): CameraWifiNetwork {
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
+    private fun extractGatewayIp(lp: LinkProperties?): String? {
+        lp ?: return null
+        return (lp.dhcpServerAddress as? Inet4Address)?.hostAddress
+            ?: lp.routes.firstOrNull { it.isDefaultRoute }
+                ?.let { it.gateway as? Inet4Address }
+                ?.hostAddress
+    }
 
-        val ready = CompletableDeferred<Pair<Network, String?>>()
-        val lock = Any()
-        var sawInternetWifi = false
-        val capsByNet = mutableMapOf<Network, NetworkCapabilities>()
-        val linksByNet = mutableMapOf<Network, LinkProperties>()
-
-        fun maybeComplete(network: Network) {
-            val gateway: String? = synchronized(lock) {
-                val caps = capsByNet[network] ?: return
-                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    sawInternetWifi = true
-                    return
-                }
-                val lp = linksByNet[network] ?: return
-                (lp.dhcpServerAddress as? Inet4Address)?.hostAddress
-                    ?: lp.routes.firstOrNull { it.isDefaultRoute }
-                        ?.let { it.gateway as? Inet4Address }
-                        ?.hostAddress
-            }
-            ready.complete(network to gateway)
-        }
-
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                synchronized(lock) { capsByNet[network] = networkCapabilities }
-                maybeComplete(network)
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                synchronized(lock) { linksByNet[network] = linkProperties }
-                maybeComplete(network)
-            }
-        }
-
-        connectivity.registerNetworkCallback(request, callback)
-        val (network, gatewayIp) = try {
-            withTimeoutOrNull(4_000) { ready.await() }
-                ?: run {
-                    runCatching { connectivity.unregisterNetworkCallback(callback) }
-                    val hadInternet = synchronized(lock) { sawInternetWifi }
-                    val msg = if (hadInternet) {
-                        "Phone is still on an internet Wi-Fi network. Join the FUJIFILM camera AP in Android Wi-Fi settings and tap 'Keep / Use without internet'."
-                    } else {
-                        "Not connected to a camera Wi-Fi network. Join the camera AP in Android Wi-Fi settings first."
-                    }
-                    throw ProtocolFailure(FailureReason.WIFI_ASSOCIATION_FAILED, message = msg)
-                }
-        } catch (t: Throwable) {
-            runCatching { connectivity.unregisterNetworkCallback(callback) }
-            if (t is ProtocolFailure) throw t
-            throw ProtocolFailure(FailureReason.WIFI_ASSOCIATION_FAILED, cause = t)
-        }
-
+    private fun acquireWifiLock(tag: String): WifiManager.WifiLock? {
         @Suppress("DEPRECATION")
         val lockMode = if (Build.VERSION.SDK_INT >= 29) {
             WifiManager.WIFI_MODE_FULL_LOW_LATENCY
         } else {
             WifiManager.WIFI_MODE_FULL_HIGH_PERF
         }
-        val wifiLock = wifiManager?.createWifiLock(lockMode, "FujiTransfer:DirectWifi")?.apply {
+        return wifiManager?.createWifiLock(lockMode, tag)?.apply {
             setReferenceCounted(false)
             acquire()
         }
-
-        return BoundCameraWifiNetwork(
-            connectivity = connectivity,
-            callback = callback,
-            network = network,
-            wifiLock = wifiLock,
-            overrideHost = gatewayIp,
-        )
     }
 }
 
 private class BoundCameraWifiNetwork(
     private val connectivity: ConnectivityManager,
-    private val callback: ConnectivityManager.NetworkCallback,
+    private val callback: ConnectivityManager.NetworkCallback?,
     private val network: Network,
     private val wifiLock: WifiManager.WifiLock?,
     private val overrideHost: String? = null,
@@ -193,7 +158,6 @@ private class BoundCameraWifiNetwork(
             val targetHost = overrideHost ?: host
             val socket = network.socketFactory.createSocket()
             try {
-                network.bindSocket(socket)
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 socket.soTimeout = timeoutMs
@@ -217,7 +181,7 @@ private class BoundCameraWifiNetwork(
 
     override fun close() {
         runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
-        runCatching { connectivity.unregisterNetworkCallback(callback) }
+        callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
     }
 }
 
