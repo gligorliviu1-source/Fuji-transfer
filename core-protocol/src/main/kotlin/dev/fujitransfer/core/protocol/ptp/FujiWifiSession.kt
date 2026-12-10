@@ -93,27 +93,38 @@ class FujiWifiSession(
     override suspend fun enumerate(): List<UInt> {
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
-             if (handlesReply.code == PTP_PROP_NOT_SUPPORTED ||
-         handlesReply.code == PTP_GENERAL_ERROR ||
-         handlesReply.code == PTP_STORE_NOT_AVAILABLE ||
-         handlesReply.code == PTP_PARAMETER_NOT_SUPPORTED
-     ) {
-         val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000).checked()
-         return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
-     }
-     handlesReply.checked()
-
-        val count = if (countReply.code == PTP_OK) countReply.bytes.smallUInt().toLong() else null
+        if (handlesReply.code != PTP_OK) {
+            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
+            if (std.code == PTP_OK) {
+                return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
+            }
+            if (std.code == PTP_STORE_NOT_AVAILABLE && storageIds.isNotEmpty()) {
+                val combined = mutableListOf<UInt>()
+                for (id in storageIds) {
+                    val slotReply = channel.transact(Op.OBJECT_HANDLES, listOf(id, 0u, 0u), timeoutMs = 10_000)
+                    if (slotReply.code == PTP_OK && slotReply.bytes.isNotEmpty()) {
+                        combined.addAll(decodeHandles(slotReply.bytes))
+                    }
+                }
+                return combined.distinct().sorted()
+            }
+            std.checked()
+        }
+        val count = if (countReply.code == PTP_OK && countReply.bytes.isNotEmpty()) {
+            countReply.bytes.smallUInt().toLong()
+        } else {
+            null
+        }
         if (count == 0L && handlesReply.bytes.isEmpty()) return emptyList()
-        val handles = decodeHandles(handlesReply.bytes)
+        val handles = if (handlesReply.bytes.isEmpty()) emptyList() else decodeHandles(handlesReply.bytes)
         if (count != null && count != handles.size.toLong()) {
             throw ProtocolFailure(
                 FailureReason.BAD_PACKET,
                 message = "Object count mismatch: count=$count handles=${handles.size}",
             )
         }
-        if (handles.isEmpty()) countReply.checked()
         return handles.sorted()
+
     }
 
     suspend fun refreshCatalog(): List<UInt> = wire.withLock {
