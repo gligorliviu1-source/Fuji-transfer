@@ -23,50 +23,48 @@ class FujiWifiSession(
     private val clientName: String = FujiBleWorkflow.CLIENT_NAME,
     clock: TimeSource = TimeSource.Monotonic,
     private val reopenTransport: (suspend () -> PtpByteTransport)? = null,
+    private val onTrace: (String) -> Unit = {},
 ) : FujiCardSession(transport, profile, wifi = true, clock = clock) {
     private enum class Mode { UNKNOWN, CATALOG, ORIGINAL, PREVIEW }
 
     private var mode = Mode.UNKNOWN
     private var preparedHandles = emptySet<UInt>()
-    private var compressionSupported = true
-    private var realSizeSupported = true
-    private var eventObjectCount: Int? = null
     internal var runHeartbeat: suspend (suspend () -> Unit) -> Unit = { command -> command() }
 
     override suspend fun setup() {
         exchangeInit()
         delay(50)
+        onTrace("open_session")
         openOnWire(transactionStart = 1u)
+        onTrace("device=${deviceInfo?.model ?: "unknown"} fw=${deviceInfo?.deviceVersion ?: "unknown"}")
         waitForApproval()
+        onTrace("approval_ok")
 
-        var remoteVersion: UInt? = null
         for (prop in listOf(Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF21, Prop.VERSION_DF24)) {
-            val reply = channel.transact(Op.GET_PROP, listOf(prop))
-            if (prop == Prop.VERSION_DF24 && reply.code == PTP_OK && reply.bytes.size in 1..4) {
-                remoteVersion = reply.bytes.smallUInt()
-            }
+            val r = channel.transact(Op.GET_PROP, listOf(prop))
+            onTrace("get_0x${prop.toString(16)}=code=0x${r.code.toString(16)},hex=${r.bytes.toHex()}")
         }
-        val legacyCr = profile.legacyWifiGallery || (remoteVersion != null && remoteVersion in 0x10000u until 0x20007u)
-        if (legacyCr) {
+        val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
+        onTrace("set_df01_20=0x${stateReply.code.toString(16)}")
+        if (stateReply.code != PTP_OK) {
             set(Prop.CLIENT_STATE, 2)
-        } else {
-            val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
-            if (stateReply.code != PTP_OK) {
-                set(Prop.CLIENT_STATE, 2)
-            }
+            onTrace("set_df01_2=ok")
         }
-        // Read DF28 and echo exact 4-byte payload back when supported (enforced by ReadOnlyPtpFirewall)
-        val df28Reply = channel.transact(Op.GET_PROP, listOf(Prop.VIEW_VERSION), timeoutMs = 5_000)
+
+        val df28Reply = channel.transact(Op.GET_PROP, listOf(Prop.VIEW_VERSION))
+        onTrace("get_df28=code=0x${df28Reply.code.toString(16)},hex=${df28Reply.bytes.toHex()}")
         if (df28Reply.code == PTP_OK && df28Reply.bytes.size in 1..4) {
             setProperty(Prop.VIEW_VERSION) { df28Reply.bytes }
+            onTrace("set_df28=ok")
         }
+
         enterCatalog()
         val storagesReply = channel.transact(Op.STORAGE_IDS)
         if (storagesReply.code == PTP_OK && storagesReply.bytes.size >= 4) {
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
         }
 
-        if (!legacyCr) {
+        if (!profile.legacyWifiGallery) {
             val extensionHandle = listOf(0x1000_0001u)
             val extensionInfo = transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
             transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
@@ -75,9 +73,10 @@ class FujiWifiSession(
                 transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
                 transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
             }
-            channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
-            transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
         }
+        channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
+        transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
+        onTrace("setup_complete")
     }
 
     private suspend fun waitForApproval() {
@@ -86,13 +85,7 @@ class FujiWifiSession(
             val remaining = APPROVAL_MS - start.elapsedNow().inWholeMilliseconds
             if (remaining <= 0) throw ProtocolFailure(FailureReason.CAMERA_APPROVAL_TIMEOUT)
             val events = decodeEvents(get(Prop.EVENTS, timeoutMs = minOf(10_000, remaining).toInt()))
-            events[Prop.OBJECT_COUNT_EVENT]?.let { eventObjectCount = it.toInt() }
-            val stateFromEvent = events[Prop.CAMERA_STATE] ?: 0u
-            if (stateFromEvent != 0u) return
-            val directState = channel.transact(Op.GET_PROP, listOf(Prop.CAMERA_STATE.toUInt()), timeoutMs = 2_000)
-            if (directState.code == PTP_OK && directState.bytes.size in 1..4 && directState.bytes.smallUInt() != 0u) {
-                return
-            }
+            if ((events[Prop.CAMERA_STATE] ?: 0u) != 0u) return
             delay(minOf(300, remaining))
         }
     }
@@ -101,22 +94,19 @@ class FujiWifiSession(
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
         if (handlesReply.code == PTP_PROP_NOT_SUPPORTED || handlesReply.code == PTP_GENERAL_ERROR) {
-            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
-            if (std.code == PTP_OK && std.bytes.isNotEmpty()) {
-                return decodeHandles(std.bytes).sorted()
-            }
-            val fallbackCount = eventObjectCount ?: 0
-            if (fallbackCount > 0) {
-                return List(fallbackCount) { idx -> (idx + 1).toUInt() }
-            }
-            std.checked()
-            return emptyList()
+            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000).checked()
+            return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
         }
         handlesReply.checked()
         val count = if (countReply.code == PTP_OK) countReply.bytes.smallUInt().toLong() else null
         if (count == 0L && handlesReply.bytes.isEmpty()) return emptyList()
         val handles = decodeHandles(handlesReply.bytes)
-        if (count != null && count != handles.size.toLong()) throw badPacket()
+        if (count != null && count != handles.size.toLong()) {
+            throw ProtocolFailure(
+                FailureReason.BAD_PACKET,
+                message = "Object count mismatch: count=$count handles=${handles.size}",
+            )
+        }
         if (handles.isEmpty()) countReply.checked()
         return handles.sorted()
     }
@@ -158,12 +148,8 @@ class FujiWifiSession(
         if (mode == Mode.CATALOG) return
         invalidateCursor()
         mode = Mode.UNKNOWN
-        if (compressionSupported) {
-            compressionSupported = setOptional(Prop.COMPRESSION, 0)
-        }
-        if (realSizeSupported) {
-            realSizeSupported = setOptional(Prop.REAL_SIZE, 0)
-        }
+        set(Prop.COMPRESSION, 0)
+        set(Prop.REAL_SIZE, 0)
         mode = Mode.CATALOG
     }
 
@@ -171,12 +157,8 @@ class FujiWifiSession(
         if (mode == Mode.ORIGINAL) return
         invalidateCursor()
         mode = Mode.UNKNOWN
-        if (realSizeSupported) {
-            realSizeSupported = setOptional(Prop.REAL_SIZE, 1)
-        }
-        if (compressionSupported) {
-            compressionSupported = setOptional(Prop.COMPRESSION, 2)
-        }
+        set(Prop.REAL_SIZE, 1)
+        set(Prop.COMPRESSION, 2)
         mode = Mode.ORIGINAL
     }
 
@@ -185,17 +167,11 @@ class FujiWifiSession(
         require(resizeRate in 0..1)
         if (!profile.wifiResizedPreview) throw ProtocolFailure(FailureReason.UNSUPPORTED_MEDIA)
         enterCatalog()
-        if (!compressionSupported) {
-            return@withLock readResizedJpeg(handle)
-        }
         preservingFailure(
             block = {
-                setOptional(Prop.RESIZE_RATE, resizeRate)
+                set(Prop.RESIZE_RATE, resizeRate)
                 mode = Mode.UNKNOWN
-                val ok = setOptional(Prop.COMPRESSION, 1)
-                if (!ok) {
-                    compressionSupported = false
-                }
+                set(Prop.COMPRESSION, 1)
                 mode = Mode.PREVIEW
                 invalidateCursor()
                 readResizedJpeg(handle)
@@ -258,15 +234,9 @@ class FujiWifiSession(
     override suspend fun beforeClose() {
         if (mode == Mode.CATALOG) return
         preservingFailure(
-            block = {
-                if (compressionSupported) {
-                    setOptional(Prop.COMPRESSION, 0, timeoutMs = 2_000, retryOnBusy = false)
-                }
-            },
+            block = { set(Prop.COMPRESSION, 0, timeoutMs = 2_000, retryOnBusy = false) },
             cleanup = {
-                if (!channel.desynchronized && realSizeSupported) {
-                    setOptional(Prop.REAL_SIZE, 0, timeoutMs = 2_000, retryOnBusy = false)
-                }
+                if (!channel.desynchronized) set(Prop.REAL_SIZE, 0, timeoutMs = 2_000, retryOnBusy = false)
             },
         )
     }
@@ -295,22 +265,6 @@ class FujiWifiSession(
     private suspend fun set(prop: UInt, value: Int, timeoutMs: Int = 10_000, retryOnBusy: Boolean = true) =
         setProperty(prop, timeoutMs, retryOnBusy) { u16Bytes(value) }
 
-    private suspend fun setOptional(prop: UInt, value: Int, timeoutMs: Int = 10_000, retryOnBusy: Boolean = true): Boolean {
-        repeat(if (retryOnBusy) 5 else 1) { attempt ->
-            val reply = channel.transact(Op.SET_PROP, listOf(prop), u16Bytes(value), timeoutMs)
-            if (reply.code == PTP_OK) return true
-            if (reply.code == PTP_PROP_NOT_SUPPORTED || reply.code == PTP_GENERAL_ERROR || reply.code == PTP_INVALID_PROP_VALUE) {
-                return false
-            }
-            if (reply.code != PTP_BUSY || !retryOnBusy || attempt == 4) {
-                reply.checked()
-                return true
-            }
-            delay(100)
-        }
-        return false
-    }
-
     private suspend fun setProperty(
         prop: UInt,
         timeoutMs: Int = 10_000,
@@ -319,7 +273,12 @@ class FujiWifiSession(
     ) {
         repeat(if (retryOnBusy) 5 else 1) { attempt ->
             val value = payload()
-            if (value.size !in 1..4) throw badPacket()
+            if (value.size !in 1..4) {
+                throw ProtocolFailure(
+                    FailureReason.BAD_PACKET,
+                    message = "Unexpected prop 0x${prop.toString(16)} payload len=${value.size}",
+                )
+            }
             val reply = channel.transact(Op.SET_PROP, listOf(prop), value, timeoutMs)
             if (reply.code != PTP_BUSY || !retryOnBusy || attempt == 4) {
                 reply.checked()
@@ -336,6 +295,7 @@ class FujiWifiSession(
                 initIo { initializeSocket() }
                 return
             } catch (failure: ProtocolFailure) {
+                onTrace("init_attempt_${attempt}_fail=${failure.reason}:${failure.message}")
                 try {
                     releaseTransport()
                 } catch (cleanup: ProtocolFailure) {
@@ -352,20 +312,44 @@ class FujiWifiSession(
     private suspend fun initializeSocket() {
         transport.writeAll(initPacket(clientName, transport.localIpv4), 5_000)
         val header = transport.readExact(8, 5_000)
-        if (header.size != 8) throw badPacket()
+        if (header.isEmpty()) {
+            throw ProtocolFailure(FailureReason.TCP_DISCONNECTED, message = "Init reply EOF (0 bytes)")
+        }
+        if (header.size != 8) {
+            throw ProtocolFailure(
+                FailureReason.BAD_PACKET,
+                message = "Init header short (${header.size}/8): ${header.toHex()}",
+            )
+        }
         val length = header.u32(0)
         val type = header.u32(4)
-        if (length == 68u && type == 2u) {
-            val body = transport.readExact(60, 5_000)
-            if (body.size != 60 || !body.copyOfRange(4, 20).contentEquals(RESPONDER_MARKER)) throw badPacket()
+        if (type == 2u && length in 28u..512u) {
+            val bodyLen = (length - 8u).toInt()
+            val body = transport.readExact(bodyLen, 5_000)
+            if (body.size != bodyLen) {
+                throw ProtocolFailure(
+                    FailureReason.BAD_PACKET,
+                    message = "Init Ack body short (${body.size}/$bodyLen)",
+                )
+            }
+            val markerMatches = body.size >= 20 && body.copyOfRange(4, 20).contentEquals(RESPONDER_MARKER)
+            onTrace("init_ack len=$length markerMatch=$markerMatches guid=${body.copyOfRange(4, minOf(20, body.size)).toHex()}")
             return
         }
-        if (length != 12u || type != 5u) throw badPacket()
-        val reason = transport.readExact(4, 5_000)
-        if (reason.size != 4) throw badPacket()
-        val code = reason.u32(0).toInt()
-        if (code == PTP_BUSY) throw ProtocolFailure(FailureReason.PTP_BUSY, ptpCode = code)
-        throw ProtocolFailure(FailureReason.PTP_REFUSED, ptpCode = code)
+        if (type == 5u && length >= 12u && length <= 64u) {
+            val bodyLen = (length - 8u).toInt()
+            val reason = transport.readExact(bodyLen, 5_000)
+            if (reason.size < 4) {
+                throw ProtocolFailure(FailureReason.BAD_PACKET, message = "Init Fail body short (${reason.size}/$bodyLen)")
+            }
+            val code = reason.u32(0).toInt()
+            if (code == PTP_BUSY) throw ProtocolFailure(FailureReason.PTP_BUSY, ptpCode = code, message = "Init Fail 0x2019 (Busy)")
+            throw ProtocolFailure(FailureReason.PTP_REFUSED, ptpCode = code, message = "Init Fail code=0x${code.toString(16)}")
+        }
+        throw ProtocolFailure(
+            FailureReason.BAD_PACKET,
+            message = "Unexpected init packet len=$length type=$type raw=${header.toHex()}",
+        )
     }
 
     private suspend inline fun <T> initIo(block: () -> T): T = try {
@@ -377,6 +361,9 @@ class FujiWifiSession(
     } catch (_: IOException) {
         throw ProtocolFailure(FailureReason.TCP_DISCONNECTED)
     }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
     companion object {
         const val PORT = 55740
