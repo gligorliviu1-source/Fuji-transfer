@@ -93,11 +93,16 @@ class FujiWifiSession(
     override suspend fun enumerate(): List<UInt> {
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
-        if (handlesReply.code == PTP_PROP_NOT_SUPPORTED || handlesReply.code == PTP_GENERAL_ERROR) {
-            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000).checked()
-            return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
-        }
-        handlesReply.checked()
+             if (handlesReply.code == PTP_PROP_NOT_SUPPORTED ||
+         handlesReply.code == PTP_GENERAL_ERROR ||
+         handlesReply.code == PTP_STORE_NOT_AVAILABLE ||
+         handlesReply.code == PTP_PARAMETER_NOT_SUPPORTED
+     ) {
+         val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000).checked()
+         return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
+     }
+     handlesReply.checked()
+
         val count = if (countReply.code == PTP_OK) countReply.bytes.smallUInt().toLong() else null
         if (count == 0L && handlesReply.bytes.isEmpty()) return emptyList()
         val handles = decodeHandles(handlesReply.bytes)
