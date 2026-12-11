@@ -122,7 +122,7 @@ class FujiWifiSession(
         }
     }
 
-    override suspend fun enumerate(): List<UInt> {
+        override suspend fun enumerate(): List<UInt> {
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
         onTrace(
@@ -174,6 +174,52 @@ class FujiWifiSession(
         val eventCount = legacyEventObjectCount ?: extractEventObjectCount(readEvents()) ?: 0
         onTrace("enum_legacy_event_count=$eventCount")
         if (eventCount > 0) {
+            val r1 = channel.transact(Op.OBJECT_INFO, listOf(1u), timeoutMs = 5_000)
+            val rN = if (eventCount > 1) {
+                channel.transact(Op.OBJECT_INFO, listOf(eventCount.toUInt()), timeoutMs = 5_000)
+            } else r1
+            onTrace("probe_info h1=0x${r1.code.toString(16)} hN=0x${rN.code.toString(16)}")
+            if (r1.code == PTP_OK) {
+                return if (rN.code == PTP_OK) {
+                    (1..eventCount).map { it.toUInt() }
+                } else {
+                    val r0 = channel.transact(Op.OBJECT_INFO, listOf(0u), timeoutMs = 5_000)
+                    onTrace("probe_info h0=0x${r0.code.toString(16)}")
+                    if (r0.code == PTP_OK) (0 until eventCount).map { it.toUInt() }
+                    else (1..eventCount).map { it.toUInt() }
+                }
+            }
+
+            val r0 = channel.transact(Op.OBJECT_INFO, listOf(0u), timeoutMs = 5_000)
+            onTrace("probe_info h0=0x${r0.code.toString(16)}")
+            if (r0.code == PTP_OK) {
+                return (0 until eventCount).map { it.toUInt() }
+            }
+
+            // Handles aren't accessible yet -> try 0x9054/0x9055/0x9050/0x9053 gallery mount
+            val ext = listOf(0x1000_0001u)
+            val r9054 = transactReady(Op.FUJI_UNKNOWN_9054, ext, maxWaitMs = 1_000)
+            val r9055 = transactReady(Op.FUJI_UNKNOWN_9055, ext, maxWaitMs = 500)
+            val r9050 = transactReady(Op.FUJI_UNKNOWN_9050, emptyList(), maxWaitMs = 5_000)
+            val rd22b = channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
+            val r9053 = transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
+            onTrace(
+                "legacy_mount 9054=0x${r9054.code.toString(16)} 9055=0x${r9055.code.toString(16)} " +
+                    "9050=0x${r9050.code.toString(16)} d22b=0x${rd22b.code.toString(16)} 9053=0x${r9053.code.toString(16)}",
+            )
+
+            val stdAfter = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
+            onTrace("enum_std_after=0x${stdAfter.code.toString(16)},len=${stdAfter.bytes.size}")
+            if (stdAfter.code == PTP_OK && stdAfter.bytes.size >= 4) {
+                val h = decodeHandles(stdAfter.bytes)
+                if (h.isNotEmpty()) return h.sorted()
+            }
+            val propAfter = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
+            onTrace("enum_prop_after=0x${propAfter.code.toString(16)},len=${propAfter.bytes.size}")
+            if (propAfter.code == PTP_OK && propAfter.bytes.size >= 4) {
+                val h = runCatching { decodeHandles(propAfter.bytes) }.getOrNull()
+                if (!h.isNullOrEmpty()) return h.sorted()
+            }
             return (1..eventCount).map { it.toUInt() }
         }
         if (handlesReply.code != PTP_OK && std.code != PTP_OK &&
@@ -183,6 +229,7 @@ class FujiWifiSession(
         }
         return emptyList()
     }
+
 
     suspend fun refreshCatalog(): List<UInt> = wire.withLock {
         requireOpen()
