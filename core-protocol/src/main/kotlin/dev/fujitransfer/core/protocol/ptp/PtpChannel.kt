@@ -96,6 +96,12 @@ class PtpChannel(
                     message = "Camera closed connection awaiting 0x${expectedOp.toString(16)}",
                 )
             }
+            if (header.size == 8 && header.u32(0) == 8u && header.u32(4) == 0xFFFF_FFFFu) {
+                throw ProtocolFailure(
+                    FailureReason.TCP_DISCONNECTED,
+                    message = "Camera sent PTP/IP close frame awaiting 0x${expectedOp.toString(16)}",
+                )
+            }
             if (header.size != 12) {
                 throw ProtocolFailure(
                     FailureReason.BAD_PACKET,
