@@ -14,16 +14,22 @@ import dev.fujitransfer.core.protocol.ptp.smallUInt
 class ReadOnlyPtpFirewall {
     private var lastDf28Read: ByteArray? = null
     private var lastDf24Read: ByteArray? = null
+    private var lastDf21Read: ByteArray? = null
+    private var lastDf22Read: ByteArray? = null
 
     fun resetSessionState() {
         lastDf28Read = null
         lastDf24Read = null
+        lastDf21Read = null
+        lastDf22Read = null
     }
 
     fun recordPropertyRead(prop: UInt, bytes: ByteArray) {
         when (prop) {
             Prop.VIEW_VERSION -> lastDf28Read = bytes.copyOf()
             Prop.VERSION_DF24 -> lastDf24Read = bytes.copyOf()
+            Prop.VERSION_DF21 -> lastDf21Read = bytes.copyOf()
+            Prop.VERSION_DF22 -> lastDf22Read = bytes.copyOf()
         }
     }
 
@@ -43,6 +49,14 @@ class ReadOnlyPtpFirewall {
                 }
                 Prop.VERSION_DF24 -> {
                     val expected = lastDf24Read
+                    expected != null && expected.isNotEmpty() && data.contentEquals(expected)
+                }
+                Prop.VERSION_DF21 -> {
+                    val expected = lastDf21Read
+                    expected != null && expected.isNotEmpty() && data.contentEquals(expected)
+                }
+                Prop.VERSION_DF22 -> {
+                    val expected = lastDf22Read
                     expected != null && expected.isNotEmpty() && data.contentEquals(expected)
                 }
                 Prop.COMPRESSION -> {
