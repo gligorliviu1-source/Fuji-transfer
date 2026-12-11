@@ -1,5 +1,6 @@
 package dev.fujitransfer.feature
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.CameraAlt
@@ -23,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.fujitransfer.core.protocol.ble.BleAdvertisement
+import dev.fujitransfer.core.protocol.profile.LegacyWifiStrategy
 import dev.fujitransfer.data.ConnectionState
 
 @Composable
@@ -48,6 +52,7 @@ fun HomeScreen(
     val saved by viewModel.savedProfiles.collectAsState()
     val discovered by viewModel.discoveredCameras.collectAsState()
     val isScanning by viewModel.isScanning.collectAsState()
+    val legacyStrategy by viewModel.legacyWifiStrategy.collectAsState()
 
     LazyColumn(
         modifier = Modifier
@@ -192,6 +197,20 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LegacyWifiStrategy.entries.forEach { mode ->
+                            FilterChip(
+                                selected = legacyStrategy == mode,
+                                onClick = { viewModel.setLegacyWifiStrategy(mode) },
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
                     OutlinedButton(onClick = { viewModel.connectDirectWifi() }) {
                         Text("Connect to 192.168.0.1")
                     }
