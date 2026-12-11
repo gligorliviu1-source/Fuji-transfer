@@ -41,12 +41,8 @@ class FujiWifiSession(
         waitForApproval()
         onTrace("approval_ok")
 
-        var df24Bytes: ByteArray? = null
         for (prop in listOf(Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF21, Prop.VERSION_DF24)) {
             val r = channel.transact(Op.GET_PROP, listOf(prop))
-            if (prop == Prop.VERSION_DF24 && r.code == PTP_OK && r.bytes.size in 1..4) {
-                df24Bytes = r.bytes
-            }
             onTrace("get_0x${prop.toString(16)}=code=0x${r.code.toString(16)},hex=${r.bytes.toHex()}")
         }
 
@@ -61,11 +57,8 @@ class FujiWifiSession(
                 legacyWifiGallery = true,
                 wifiOriginalKinds = setOf(MediaKind.JPEG, MediaKind.HEIF),
             )
-            if (df24Bytes != null) {
-                val df24Set = channel.transact(Op.SET_PROP, listOf(Prop.VERSION_DF24), df24Bytes)
-                onTrace("set_df24=0x${df24Set.code.toString(16)}")
-            }
-            set(Prop.CLIENT_STATE, 2)
+            onTrace("sending_df01_2")
+            set(Prop.CLIENT_STATE, 2, timeoutMs = 15_000)
             onTrace("set_df01_2=ok")
         } else {
             val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
@@ -106,10 +99,16 @@ class FujiWifiSession(
 
     private suspend fun waitForApproval() {
         val start = clock.markNow()
+        var loggedEvents = false
         while (true) {
             val remaining = APPROVAL_MS - start.elapsedNow().inWholeMilliseconds
             if (remaining <= 0) throw ProtocolFailure(FailureReason.CAMERA_APPROVAL_TIMEOUT)
             val events = decodeEvents(get(Prop.EVENTS, timeoutMs = minOf(10_000, remaining).toInt()))
+            if (!loggedEvents) {
+                loggedEvents = true
+                val summary = events.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
+                onTrace("events=$summary")
+            }
             events[Prop.OBJECT_COUNT_EVENT]?.let { count ->
                 legacyEventObjectCount = count.toInt()
             }
