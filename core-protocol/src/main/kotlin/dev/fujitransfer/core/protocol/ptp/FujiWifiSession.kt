@@ -30,6 +30,7 @@ class FujiWifiSession(
     private var mode = Mode.UNKNOWN
     private var preparedHandles = emptySet<UInt>()
     private var legacyEventObjectCount: Int? = null
+    private var ackCameraName: String? = null
     internal var runHeartbeat: suspend (suspend () -> Unit) -> Unit = { command -> command() }
 
     override suspend fun setup() {
@@ -37,6 +38,9 @@ class FujiWifiSession(
         delay(50)
         onTrace("open_session")
         openOnWire(transactionStart = 1u)
+        if (deviceInfo == null && !ackCameraName.isNullOrBlank()) {
+            deviceInfo = PtpDeviceInfo("FUJIFILM", ackCameraName!!, "", "")
+        }
         onTrace("device=${deviceInfo?.model ?: "unknown"} fw=${deviceInfo?.deviceVersion ?: "unknown"}")
         waitForApproval()
         onTrace("approval_ok")
@@ -55,8 +59,10 @@ class FujiWifiSession(
         if (!hasViewVersion) {
             profile = profile.copy(
                 legacyWifiGallery = true,
+                disableObjectProps = true,
                 wifiOriginalKinds = setOf(MediaKind.JPEG, MediaKind.HEIF),
             )
+            objectPropsDisabled = true
             set(Prop.CLIENT_STATE, 2)
             onTrace("set_df01_2=ok")
         } else {
@@ -119,44 +125,63 @@ class FujiWifiSession(
     override suspend fun enumerate(): List<UInt> {
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
-        onTrace("enum_props count=0x${countReply.code.toString(16)} handles=0x${handlesReply.code.toString(16)}")
-        if (handlesReply.code != PTP_OK) {
-            val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
-            onTrace("enum_std=0x${std.code.toString(16)},len=${std.bytes.size}")
-            if (std.code == PTP_OK) {
-                return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
-            }
-            if (std.code == PTP_STORE_NOT_AVAILABLE || std.code == PTP_PROP_NOT_SUPPORTED) {
-                if (storageIds.isNotEmpty()) {
-                    val combined = mutableListOf<UInt>()
-                    for (id in storageIds) {
-                        val slotReply = channel.transact(Op.OBJECT_HANDLES, listOf(id, 0u, 0u), timeoutMs = 10_000)
-                        if (slotReply.code == PTP_OK && slotReply.bytes.isNotEmpty()) {
-                            combined.addAll(decodeHandles(slotReply.bytes))
-                        }
-                    }
-                    if (combined.isNotEmpty()) return combined.distinct().sorted()
-                }
-                val count = legacyEventObjectCount ?: extractEventObjectCount(readEvents()) ?: 0
-                onTrace("enum_legacy_event_count=$count")
-                return if (count <= 0) emptyList() else (1..count).map { it.toUInt() }
-            }
-            std.checked()
-        }
-        val count = if (countReply.code == PTP_OK && countReply.bytes.isNotEmpty()) {
+        onTrace(
+            "enum_props count=0x${countReply.code.toString(16)}(len=${countReply.bytes.size}) " +
+                "handles=0x${handlesReply.code.toString(16)}(len=${handlesReply.bytes.size})",
+        )
+
+        val count = if (countReply.code == PTP_OK && (countReply.bytes.size == 2 || countReply.bytes.size == 4)) {
             countReply.bytes.smallUInt().toLong()
         } else {
             null
         }
-        if (count == 0L && handlesReply.bytes.isEmpty()) return emptyList()
-        val handles = if (handlesReply.bytes.isEmpty()) emptyList() else decodeHandles(handlesReply.bytes)
-        if (count != null && count != handles.size.toLong()) {
-            throw ProtocolFailure(
-                FailureReason.BAD_PACKET,
-                message = "Object count mismatch: count=$count handles=${handles.size}",
-            )
+        val propHandles = if (handlesReply.code == PTP_OK && handlesReply.bytes.size >= 4) {
+            runCatching { decodeHandles(handlesReply.bytes) }.getOrNull()
+        } else {
+            null
         }
-        return handles.sorted()
+
+        if (propHandles != null && (propHandles.isNotEmpty() || (count == 0L && (legacyEventObjectCount ?: 0) == 0))) {
+            if (count != null && count != propHandles.size.toLong()) {
+                throw ProtocolFailure(
+                    FailureReason.BAD_PACKET,
+                    message = "Object count mismatch: count=$count handles=${propHandles.size}",
+                )
+            }
+            return propHandles.sorted()
+        }
+
+        val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
+        onTrace("enum_std=0x${std.code.toString(16)},len=${std.bytes.size}")
+        if (std.code == PTP_OK && std.bytes.size >= 4) {
+            val stdHandles = decodeHandles(std.bytes)
+            if (stdHandles.isNotEmpty() || (legacyEventObjectCount ?: 0) == 0) {
+                return stdHandles.sorted()
+            }
+        }
+
+        if (storageIds.isNotEmpty()) {
+            val combined = mutableListOf<UInt>()
+            for (id in storageIds) {
+                val slotReply = channel.transact(Op.OBJECT_HANDLES, listOf(id, 0u, 0u), timeoutMs = 10_000)
+                if (slotReply.code == PTP_OK && slotReply.bytes.size >= 4) {
+                    combined.addAll(decodeHandles(slotReply.bytes))
+                }
+            }
+            if (combined.isNotEmpty()) return combined.distinct().sorted()
+        }
+
+        val eventCount = legacyEventObjectCount ?: extractEventObjectCount(readEvents()) ?: 0
+        onTrace("enum_legacy_event_count=$eventCount")
+        if (eventCount > 0) {
+            return (1..eventCount).map { it.toUInt() }
+        }
+        if (handlesReply.code != PTP_OK && std.code != PTP_OK &&
+            std.code != PTP_STORE_NOT_AVAILABLE && std.code != PTP_PROP_NOT_SUPPORTED
+        ) {
+            std.checked()
+        }
+        return emptyList()
     }
 
     suspend fun refreshCatalog(): List<UInt> = wire.withLock {
@@ -212,9 +237,7 @@ class FujiWifiSession(
         if (mode == Mode.ORIGINAL) return
         invalidateCursor()
         mode = Mode.UNKNOWN
-        onTrace("enter_original_d227")
         val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(1))
-        onTrace("set_d227_1=0x${realReply.code.toString(16)}")
         if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
         if (!profile.legacyWifiGallery) {
             val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(2))
@@ -416,6 +439,7 @@ class FujiWifiSession(
             } else {
                 ""
             }
+            ackCameraName = ackName.ifBlank { null }
             onTrace("init_ack len=$length name=$ackName markerMatch=$markerMatches")
             return
         }
