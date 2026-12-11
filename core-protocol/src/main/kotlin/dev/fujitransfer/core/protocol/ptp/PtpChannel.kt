@@ -13,6 +13,9 @@ class PtpChannel(
     private val firewall: ReadOnlyPtpFirewall = ReadOnlyPtpFirewall(),
 ) {
     private var nextTxId: UInt = 0u
+    var lastTxId: UInt = 0u
+        private set
+
     private var lastActivity = clock.markNow()
 
     var desynchronized: Boolean = false
@@ -36,7 +39,8 @@ class PtpChannel(
         require(params.size <= 5) { "PTP supports at most 5 parameters" }
         firewall.enforce(opcode, params, outboundData)
 
-        val txId = nextTxId
+            val txId = nextTxId
+        lastTxId = txId
         nextTxId += 1u
 
         val packet = buildOutboundPacket(opcode, txId, params, outboundData)
