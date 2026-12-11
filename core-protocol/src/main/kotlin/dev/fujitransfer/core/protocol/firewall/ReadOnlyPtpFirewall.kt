@@ -13,26 +13,14 @@ import dev.fujitransfer.core.protocol.ptp.smallUInt
  */
 class ReadOnlyPtpFirewall {
     private var lastDf28Read: ByteArray? = null
-    private var lastDf24Read: ByteArray? = null
-    private var lastDf21Read: ByteArray? = null
-    private var lastDf22Read: ByteArray? = null
-    private var lastDf25Read: ByteArray? = null
 
     fun resetSessionState() {
         lastDf28Read = null
-        lastDf24Read = null
-        lastDf21Read = null
-        lastDf22Read = null
-        lastDf25Read = null
     }
 
     fun recordPropertyRead(prop: UInt, bytes: ByteArray) {
-        when (prop) {
-            Prop.VIEW_VERSION -> lastDf28Read = bytes.copyOf()
-            Prop.VERSION_DF24 -> lastDf24Read = bytes.copyOf()
-            Prop.VERSION_DF21 -> lastDf21Read = bytes.copyOf()
-            Prop.VERSION_DF22 -> lastDf22Read = bytes.copyOf()
-            Prop.VERSION_DF25 -> lastDf25Read = bytes.copyOf()
+        if (prop == Prop.VIEW_VERSION) {
+            lastDf28Read = bytes.copyOf()
         }
     }
 
@@ -42,30 +30,16 @@ class ReadOnlyPtpFirewall {
             if (params.isEmpty() || data == null || data.size !in 1..4) return false
             val prop = params[0]
             return when (prop) {
-                    Prop.CLIENT_STATE -> {
+                Prop.CLIENT_STATE -> {
                     val v = data.smallUInt().toInt()
                     v in 1..20
                 }
-
                 Prop.VIEW_VERSION -> {
                     val expected = lastDf28Read
                     expected != null && expected.isNotEmpty() && data.contentEquals(expected)
                 }
-                Prop.VERSION_DF24 -> {
-                    val expected = lastDf24Read
-                    expected != null && expected.isNotEmpty() && data.contentEquals(expected)
-                }
-                Prop.VERSION_DF21 -> {
-                    val expected = lastDf21Read
-                    expected != null && expected.isNotEmpty() && data.contentEquals(expected)
-                }
-                Prop.VERSION_DF22 -> {
-                    val expected = lastDf22Read
-                    expected != null && expected.isNotEmpty() && data.contentEquals(expected)
-                }
-                Prop.VERSION_DF25 -> {
-                    val expected = lastDf25Read
-                    expected != null && expected.isNotEmpty() && data.contentEquals(expected)
+                Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25 -> {
+                    data.size in 1..4
                 }
                 Prop.COMPRESSION -> {
                     val v = data.smallUInt().toInt()
