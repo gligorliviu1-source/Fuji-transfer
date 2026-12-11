@@ -44,7 +44,7 @@ class ReadOnlyPtpFirewall {
             return when (prop) {
                 Prop.CLIENT_STATE -> {
                     val v = data.smallUInt().toInt()
-                    v == 2 || v == 20
+                    v in setOf(2, 3, 4, 5, 20)
                 }
                 Prop.VIEW_VERSION -> {
                     val expected = lastDf28Read
@@ -102,8 +102,11 @@ class ReadOnlyPtpFirewall {
             Op.GET_THUMB,
             Op.GET_PROP,
             Op.SET_PROP,
+            Op.TERMINATE_OPEN_CAPTURE,
             Op.GET_PARTIAL_OBJECT,
+            Op.INITIATE_OPEN_CAPTURE,
             Op.GET_OBJECT_PROP_VALUE,
+            Op.FUJI_REMOTE_DEVICE_INFO,
             Op.FUJI_UNKNOWN_9050,
             Op.FUJI_UNKNOWN_9053,
             Op.FUJI_UNKNOWN_9054,
