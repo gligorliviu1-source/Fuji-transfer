@@ -42,10 +42,11 @@ class ReadOnlyPtpFirewall {
             if (params.isEmpty() || data == null || data.size !in 1..4) return false
             val prop = params[0]
             return when (prop) {
-                Prop.CLIENT_STATE -> {
+                    Prop.CLIENT_STATE -> {
                     val v = data.smallUInt().toInt()
-                    v in setOf(2, 3, 4, 5, 20)
+                    v in 1..20
                 }
+
                 Prop.VIEW_VERSION -> {
                     val expected = lastDf28Read
                     expected != null && expected.isNotEmpty() && data.contentEquals(expected)
