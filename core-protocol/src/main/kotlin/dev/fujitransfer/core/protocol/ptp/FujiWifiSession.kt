@@ -6,6 +6,7 @@ import dev.fujitransfer.core.protocol.error.ProtocolFailure
 import dev.fujitransfer.core.protocol.profile.CameraCapabilityProfile
 import dev.fujitransfer.core.protocol.transfer.MediaValidation
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlin.time.TimeSource
@@ -24,6 +25,7 @@ class FujiWifiSession(
     clock: TimeSource = TimeSource.Monotonic,
     private val reopenTransport: (suspend () -> PtpByteTransport)? = null,
     private val onTrace: (String) -> Unit = {},
+    private val openAuxSocket: (suspend (Int) -> Closeable)? = null,
 ) : FujiCardSession(transport, profile, wifi = true, clock = clock) {
     private enum class Mode { UNKNOWN, CATALOG, ORIGINAL, PREVIEW }
 
@@ -31,6 +33,7 @@ class FujiWifiSession(
     private var preparedHandles = emptySet<UInt>()
     private var legacyEventObjectCount: Int? = null
     private var ackCameraName: String? = null
+    private val auxSockets = mutableListOf<Closeable>()
     internal var runHeartbeat: suspend (suspend () -> Unit) -> Unit = { command -> command() }
 
     override suspend fun setup() {
@@ -63,18 +66,13 @@ class FujiWifiSession(
                 wifiOriginalKinds = setOf(MediaKind.JPEG, MediaKind.HEIF),
             )
             objectPropsDisabled = true
-            set(Prop.CLIENT_STATE, 2)
-            onTrace("set_df01_2=ok")
 
-            // Camera Remote bodies require DF01 first, then confirming version props (DF21/DF22/DF24/DF25).
-            for (prop in listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25)) {
-                val readReply = channel.transact(Op.GET_PROP, listOf(prop), timeoutMs = 5_000)
-                if (readReply.code == PTP_OK && readReply.bytes.size in 1..4) {
-                    val setReply = channel.transact(Op.SET_PROP, listOf(prop), readReply.bytes, timeoutMs = 5_000)
-                    onTrace("set_0x${prop.toString(16)}=0x${setReply.code.toString(16)}")
-                } else {
-                    onTrace("skip_0x${prop.toString(16)}=code=0x${readReply.code.toString(16)},len=${readReply.bytes.size}")
-                }
+            if (openAuxSocket != null) {
+                setupLegacyRemoteToViewer()
+            } else {
+                set(Prop.CLIENT_STATE, 2)
+                onTrace("set_df01_2=ok")
+                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22))
             }
         } else {
             val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
@@ -96,12 +94,6 @@ class FujiWifiSession(
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
         }
 
-        if (profile.legacyWifiGallery && storageIds.isEmpty()) {
-            val postEvents = decodeEvents(get(Prop.EVENTS, timeoutMs = 5_000))
-            val summary = postEvents.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
-            onTrace("post_setup_events=$summary")
-        }
-
         if (!profile.legacyWifiGallery) {
             val extensionHandle = listOf(0x1000_0001u)
             val extensionInfo = transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
@@ -117,6 +109,67 @@ class FujiWifiSession(
             onTrace("9053=0x${r9053.code.toString(16)}")
         }
         onTrace("setup_complete")
+    }
+
+    private suspend fun setupLegacyRemoteToViewer() {
+        val aux = openAuxSocket ?: return
+        val remoteReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(5), timeoutMs = 30_000)
+        onTrace("set_df01_5=0x${remoteReply.code.toString(16)}")
+
+        if (remoteReply.code == PTP_OK) {
+            echoProps(listOf(Prop.VERSION_DF24))
+            val info902b = channel.transact(Op.FUJI_REMOTE_DEVICE_INFO, timeoutMs = 10_000)
+            onTrace("902b=0x${info902b.code.toString(16)},len=${info902b.bytes.size}")
+
+            val openCap = channel.transact(Op.INITIATE_OPEN_CAPTURE, listOf(0u, 0u), timeoutMs = 10_000)
+            val capTxId = channel.lastTxId
+            onTrace("101c=0x${openCap.code.toString(16)} tx=$capTxId")
+
+            if (openCap.code == PTP_OK) {
+                for (port in listOf(EVENT_PORT, STREAM_PORT)) {
+                    runCatching { aux(port) }
+                        .onSuccess { sock ->
+                            auxSockets.add(sock)
+                            onTrace("aux_$port=ok")
+                        }
+                        .onFailure { err ->
+                            onTrace("aux_$port=err:${err.message}")
+                        }
+                }
+                val termReply = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(capTxId), timeoutMs = 5_000)
+                onTrace("1018_tx=0x${termReply.code.toString(16)}")
+                if (termReply.code != PTP_OK) {
+                    val term0 = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(0u), timeoutMs = 5_000)
+                    onTrace("1018_0=0x${term0.code.toString(16)}")
+                }
+            }
+        }
+
+        echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
+
+        for (viewerMode in listOf(4, 3)) {
+            val viewReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(viewerMode), timeoutMs = 10_000)
+            onTrace("set_df01_${viewerMode}=0x${viewReply.code.toString(16)}")
+            if (viewReply.code == PTP_OK) {
+                val st = channel.transact(Op.STORAGE_IDS)
+                onTrace("probe_storage_after_${viewerMode}=0x${st.code.toString(16)},len=${st.bytes.size},hex=${st.bytes.toHex()}")
+                if (st.code == PTP_OK && st.bytes.size > 4) {
+                    return
+                }
+            }
+        }
+    }
+
+    private suspend fun echoProps(props: List<UInt>) {
+        for (prop in props) {
+            val readReply = channel.transact(Op.GET_PROP, listOf(prop), timeoutMs = 5_000)
+            if (readReply.code == PTP_OK && readReply.bytes.size in 1..4) {
+                val setReply = channel.transact(Op.SET_PROP, listOf(prop), readReply.bytes, timeoutMs = 5_000)
+                onTrace("set_0x${prop.toString(16)}=0x${setReply.code.toString(16)}")
+            } else {
+                onTrace("skip_0x${prop.toString(16)}=code=0x${readReply.code.toString(16)},len=${readReply.bytes.size}")
+            }
+        }
     }
 
     private suspend fun waitForApproval() {
@@ -382,6 +435,8 @@ class FujiWifiSession(
     }
 
     override suspend fun afterClose() {
+        auxSockets.forEach { runCatching { it.close() } }
+        auxSockets.clear()
         initIo { transport.writeAll(leBuffer(8).putInt(8).putInt(-1).array(), 2_000) }
     }
 
@@ -513,6 +568,8 @@ class FujiWifiSession(
 
     companion object {
         const val PORT = 55740
+        const val EVENT_PORT = 55741
+        const val STREAM_PORT = 55742
         const val HOST = "192.168.0.1"
         const val KEEP_ALIVE_MS = 10_000L
         private const val APPROVAL_MS = 120_000L
