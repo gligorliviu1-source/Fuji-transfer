@@ -3,6 +3,15 @@ package dev.fujitransfer.core.protocol.profile
 import dev.fujitransfer.core.protocol.ptp.MediaKind
 import dev.fujitransfer.core.protocol.ptp.PtpDeviceInfo
 
+enum class LegacyWifiStrategy(val label: String) {
+    AUTO("Auto"),
+    MODE_2_BUMP("M2+FF"),
+    MODE_3("M3"),
+    MODE_4("M4"),
+    MODE_5_REMOTE("M5 Rem"),
+    MODE_6("M6"),
+}
+
 data class CameraCapabilityProfile(
     val wifiOriginalKinds: Set<MediaKind> = setOf(MediaKind.JPEG, MediaKind.HEIF, MediaKind.RAF),
     val usbOriginalKinds: Set<MediaKind> = setOf(
@@ -18,6 +27,7 @@ data class CameraCapabilityProfile(
     val usbHighResJpegLimitBytes: Long = 32L * 1024L * 1024L,
     val disableObjectProps: Boolean = false,
     val legacyWifiGallery: Boolean = false,
+    val legacyWifiStrategy: LegacyWifiStrategy = LegacyWifiStrategy.AUTO,
 ) {
     fun supportsWifiOriginal(kind: MediaKind): Boolean = kind in wifiOriginalKinds
     fun supportsUsbOriginal(kind: MediaKind): Boolean = kind in usbOriginalKinds
