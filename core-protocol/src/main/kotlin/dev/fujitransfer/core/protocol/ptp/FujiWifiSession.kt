@@ -66,16 +66,15 @@ class FujiWifiSession(
             set(Prop.CLIENT_STATE, 2)
             onTrace("set_df01_2=ok")
 
-            // Camera Remote bodies require echoing DF21 / DF22 after DF01=2
-            val df21Read = channel.transact(Op.GET_PROP, listOf(Prop.VERSION_DF21))
-            if (df21Read.code == PTP_OK && df21Read.bytes.size in 1..4) {
-                val df21Set = channel.transact(Op.SET_PROP, listOf(Prop.VERSION_DF21), df21Read.bytes)
-                onTrace("set_df21=0x${df21Set.code.toString(16)}")
-            }
-            val df22Read = channel.transact(Op.GET_PROP, listOf(Prop.VERSION_DF22))
-            if (df22Read.code == PTP_OK && df22Read.bytes.size in 1..4) {
-                val df22Set = channel.transact(Op.SET_PROP, listOf(Prop.VERSION_DF22), df22Read.bytes)
-                onTrace("set_df22=0x${df22Set.code.toString(16)}")
+            // Camera Remote bodies require DF01 first, then confirming version props (DF21/DF22/DF24/DF25).
+            for (prop in listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25)) {
+                val readReply = channel.transact(Op.GET_PROP, listOf(prop), timeoutMs = 5_000)
+                if (readReply.code == PTP_OK && readReply.bytes.size in 1..4) {
+                    val setReply = channel.transact(Op.SET_PROP, listOf(prop), readReply.bytes, timeoutMs = 5_000)
+                    onTrace("set_0x${prop.toString(16)}=0x${setReply.code.toString(16)}")
+                } else {
+                    onTrace("skip_0x${prop.toString(16)}=code=0x${readReply.code.toString(16)},len=${readReply.bytes.size}")
+                }
             }
         } else {
             val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
@@ -95,6 +94,12 @@ class FujiWifiSession(
         onTrace("storage_ids=0x${storagesReply.code.toString(16)},len=${storagesReply.bytes.size},hex=${storagesReply.bytes.toHex()}")
         if (storagesReply.code == PTP_OK && storagesReply.bytes.size >= 4) {
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
+        }
+
+        if (profile.legacyWifiGallery && storageIds.isEmpty()) {
+            val postEvents = decodeEvents(get(Prop.EVENTS, timeoutMs = 5_000))
+            val summary = postEvents.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
+            onTrace("post_setup_events=$summary")
         }
 
         if (!profile.legacyWifiGallery) {
