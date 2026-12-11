@@ -79,27 +79,28 @@ class FujiWifiSession(
                     echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22))
                 }
                 LegacyWifiStrategy.MODE_2_BUMP -> {
-                    set(Prop.CLIENT_STATE, 2)
+                    bumpLegacyVersions(df24Value = 0x0004_00FFu)
+                    set(Prop.CLIENT_STATE, 2, timeoutMs = 6_000)
                     onTrace("set_df01_2=ok")
-                    bumpLegacyVersions()
                 }
                 LegacyWifiStrategy.MODE_3 -> {
-                    set(Prop.CLIENT_STATE, 3)
+                    set(Prop.CLIENT_STATE, 3, timeoutMs = 6_000)
                     onTrace("set_df01_3=ok")
-                    bumpLegacyVersions()
+                    echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
                 }
                 LegacyWifiStrategy.MODE_4 -> {
-                    set(Prop.CLIENT_STATE, 4)
-                    onTrace("set_df01_4=ok")
-                    bumpLegacyVersions()
+                    // Repurposed to probe DF01=1 without rebuilding UI
+                    set(Prop.CLIENT_STATE, 1, timeoutMs = 6_000)
+                    onTrace("set_df01_1=ok")
+                    echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
                 }
                 LegacyWifiStrategy.MODE_5_REMOTE -> {
                     setupLegacyRemoteOnly()
                 }
                 LegacyWifiStrategy.MODE_6 -> {
-                    set(Prop.CLIENT_STATE, 6)
+                    set(Prop.CLIENT_STATE, 6, timeoutMs = 6_000)
                     onTrace("set_df01_6=ok")
-                    bumpLegacyVersions()
+                    echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
                 }
             }
         } else {
@@ -139,16 +140,11 @@ class FujiWifiSession(
         onTrace("setup_complete")
     }
 
-    private suspend fun bumpLegacyVersions() {
+    private suspend fun bumpLegacyVersions(df24Value: UInt = 0x0002_00FFu) {
         for (prop in listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25)) {
             val readReply = channel.transact(Op.GET_PROP, listOf(prop), timeoutMs = 5_000)
             if (readReply.code == PTP_OK && readReply.bytes.size == 4) {
-                val cur = readReply.bytes.u32(0)
-                val next = if (prop == Prop.VERSION_DF24) {
-                    (cur and 0xFFFF_0000u) or 0x0000_00FFu
-                } else {
-                    0x0000_00FFu
-                }
+                val next = if (prop == Prop.VERSION_DF24) df24Value else 0x0000_00FFu
                 val setReply = channel.transact(Op.SET_PROP, listOf(prop), u32Bytes(next), timeoutMs = 5_000)
                 onTrace("bump_0x${prop.toString(16)}=${next.toString(16)}->0x${setReply.code.toString(16)}")
             }
@@ -157,7 +153,7 @@ class FujiWifiSession(
 
     private suspend fun setupLegacyRemoteOnly() = coroutineScope {
         val aux = openAuxTransport ?: return@coroutineScope
-        val remoteReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(5), timeoutMs = 30_000)
+        val remoteReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(5), timeoutMs = 15_000)
         onTrace("set_df01_5=0x${remoteReply.code.toString(16)}")
 
         if (remoteReply.code == PTP_OK) {
@@ -201,6 +197,19 @@ class FujiWifiSession(
                 onTrace("1018_tx=0x${termReply.code.toString(16)}")
                 closeAuxStreams()
             }
+
+            // First check if storages/handles are already visible in Mode 5
+            val st5 = channel.transact(Op.STORAGE_IDS, timeoutMs = 5_000)
+            onTrace("mode5_storage=0x${st5.code.toString(16)},len=${st5.bytes.size},hex=${st5.bytes.toHex()}")
+            val h5 = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 5_000)
+            onTrace("mode5_handles=0x${h5.code.toString(16)},len=${h5.bytes.size}")
+            if (h5.code == PTP_OK && h5.bytes.size > 4) {
+                return@coroutineScope
+            }
+
+            echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
+            val r3 = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 5_000)
+            onTrace("mode5_then_df01_3=0x${r3.code.toString(16)}")
         }
     }
 
