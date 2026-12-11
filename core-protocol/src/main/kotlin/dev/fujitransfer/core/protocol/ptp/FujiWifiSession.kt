@@ -193,22 +193,6 @@ class FujiWifiSession(
         closeAuxStreams()
     }
 
-
-        echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
-
-        for (viewerMode in listOf(4, 3, 2)) {
-            val viewReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(viewerMode), timeoutMs = 15_000)
-            onTrace("set_df01_${viewerMode}=0x${viewReply.code.toString(16)}")
-            if (viewReply.code == PTP_OK) {
-                val st = channel.transact(Op.STORAGE_IDS)
-                onTrace("probe_storage_after_${viewerMode}=0x${st.code.toString(16)},len=${st.bytes.size},hex=${st.bytes.toHex()}")
-                if (st.code == PTP_OK && st.bytes.size > 4) {
-                    return@coroutineScope
-                }
-            }
-        }
-    }
-
     private suspend fun closeAuxStreams() {
         auxJobs.forEach { it.cancel() }
         auxTransports.forEach { runCatching { it.close() } }
