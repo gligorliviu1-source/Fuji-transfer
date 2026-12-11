@@ -7,6 +7,7 @@ import dev.fujitransfer.core.protocol.ble.BleAdvertisement
 import dev.fujitransfer.core.protocol.ble.BleProfileKind
 import dev.fujitransfer.core.protocol.ble.FujiBleWorkflow
 import dev.fujitransfer.core.protocol.metadata.FilmSimulation
+import dev.fujitransfer.core.protocol.profile.LegacyWifiStrategy
 import dev.fujitransfer.data.CameraMedia
 import dev.fujitransfer.data.ConnectionState
 import dev.fujitransfer.data.FrameGroupItem
@@ -156,14 +157,6 @@ class FujiTransferViewModel(
     val skipDuplicates: StateFlow<Boolean> = preferences.map { it.skipDuplicates }
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
-    init {
-        viewModelScope.launch {
-            preferences.collect { pref ->
-                repository.setSubfolderMode(pref.subfolderMode)
-            }
-        }
-    }
-
     private val _discoveredCameras = MutableStateFlow<Map<String, DiscoveredFujiBleCamera>>(emptyMap())
     val discoveredCameras: StateFlow<List<DiscoveredFujiBleCamera>> = _discoveredCameras
         .map { it.values.sortedByDescending { cam -> cam.rssi } }
@@ -172,7 +165,22 @@ class FujiTransferViewModel(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val _legacyWifiStrategy = MutableStateFlow(LegacyWifiStrategy.AUTO)
+    val legacyWifiStrategy: StateFlow<LegacyWifiStrategy> = _legacyWifiStrategy.asStateFlow()
+
     private var scanJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            preferences.collect { pref ->
+                repository.setSubfolderMode(pref.subfolderMode)
+            }
+        }
+    }
+
+    fun setLegacyWifiStrategy(strategy: LegacyWifiStrategy) {
+        _legacyWifiStrategy.value = strategy
+    }
 
     fun startBleScan() {
         if (scanJob?.isActive == true) return
@@ -235,7 +243,8 @@ class FujiTransferViewModel(
 
     fun connectDirectWifi() {
         stopBleScan()
-        repository.connectDirectWifi {
+        val strategy = _legacyWifiStrategy.value
+        repository.connectDirectWifi(strategy = strategy) {
             wifiConnector.openCurrentWifiNetwork()
         }
     }
