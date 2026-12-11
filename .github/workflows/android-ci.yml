@@ -30,10 +30,27 @@ jobs:
       - name: Run protocol unit tests
         run: gradle :core-protocol:test
       - name: Run Android unit tests and lint
-        run: gradle :data-transfer:testDebugUnitTest :feature-gallery:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :data-transfer:lintDebug :feature-gallery:lintDebug
-      - name: Assemble Debug APK
-        run: gradle :app:assembleDebug
+        run: |
+          ROBO_FLAGS="-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 -Drobolectric.dependency.repo.id=gcs-mirror"
+          gradle :data-transfer:testDebugUnitTest :feature-gallery:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :data-transfer:lintDebug :feature-gallery:lintDebug $ROBO_FLAGS || \
+          gradle :data-transfer:testDebugUnitTest :feature-gallery:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :data-transfer:lintDebug :feature-gallery:lintDebug
+      - name: Assemble Debug & Release APKs
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
+            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+          fi
+          gradle :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
