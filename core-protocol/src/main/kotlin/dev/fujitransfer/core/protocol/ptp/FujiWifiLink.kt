@@ -58,6 +58,10 @@ class FujiWifiLink(
                 clock = clock,
                 reopenTransport = { net.openSocket(FujiWifiSession.HOST, FujiWifiSession.PORT, 8_000) },
                 onTrace = onTrace,
+                openAuxSocket = { port ->
+                    val sock = net.openSocket(FujiWifiSession.HOST, port, 5_000)
+                    Closeable { sock.close() }
+                },
             )
             session = wifiSession
             wifiSession.useSession { block(wifiSession) }
@@ -92,6 +96,10 @@ class FujiWifiDirectLink(
                 clock = clock,
                 reopenTransport = { net.openSocket(FujiWifiSession.HOST, FujiWifiSession.PORT, 8_000) },
                 onTrace = onTrace,
+                openAuxSocket = { port ->
+                    val sock = net.openSocket(FujiWifiSession.HOST, port, 5_000)
+                    Closeable { sock.close() }
+                },
             )
             session = wifiSession
             wifiSession.useSession { block(wifiSession) }
