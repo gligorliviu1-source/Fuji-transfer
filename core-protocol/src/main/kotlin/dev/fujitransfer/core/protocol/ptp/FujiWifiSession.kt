@@ -4,6 +4,7 @@ import dev.fujitransfer.core.protocol.ble.FujiBleWorkflow
 import dev.fujitransfer.core.protocol.error.FailureReason
 import dev.fujitransfer.core.protocol.error.ProtocolFailure
 import dev.fujitransfer.core.protocol.profile.CameraCapabilityProfile
+import dev.fujitransfer.core.protocol.profile.LegacyWifiStrategy
 import dev.fujitransfer.core.protocol.transfer.MediaValidation
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -71,12 +72,35 @@ class FujiWifiSession(
             )
             objectPropsDisabled = true
 
-            if (openAuxTransport != null) {
-                setupLegacyRemoteToViewer()
-            } else {
-                set(Prop.CLIENT_STATE, 2)
-                onTrace("set_df01_2=ok")
-                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22))
+            when (profile.legacyWifiStrategy) {
+                LegacyWifiStrategy.AUTO -> {
+                    set(Prop.CLIENT_STATE, 2)
+                    onTrace("set_df01_2=ok")
+                    echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22))
+                }
+                LegacyWifiStrategy.MODE_2_BUMP -> {
+                    set(Prop.CLIENT_STATE, 2)
+                    onTrace("set_df01_2=ok")
+                    bumpLegacyVersions()
+                }
+                LegacyWifiStrategy.MODE_3 -> {
+                    set(Prop.CLIENT_STATE, 3)
+                    onTrace("set_df01_3=ok")
+                    bumpLegacyVersions()
+                }
+                LegacyWifiStrategy.MODE_4 -> {
+                    set(Prop.CLIENT_STATE, 4)
+                    onTrace("set_df01_4=ok")
+                    bumpLegacyVersions()
+                }
+                LegacyWifiStrategy.MODE_5_REMOTE -> {
+                    setupLegacyRemoteOnly()
+                }
+                LegacyWifiStrategy.MODE_6 -> {
+                    set(Prop.CLIENT_STATE, 6)
+                    onTrace("set_df01_6=ok")
+                    bumpLegacyVersions()
+                }
             }
         } else {
             val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
@@ -115,13 +139,30 @@ class FujiWifiSession(
         onTrace("setup_complete")
     }
 
-    private suspend fun setupLegacyRemoteToViewer() = coroutineScope {
+    private suspend fun bumpLegacyVersions() {
+        for (prop in listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25)) {
+            val readReply = channel.transact(Op.GET_PROP, listOf(prop), timeoutMs = 5_000)
+            if (readReply.code == PTP_OK && readReply.bytes.size == 4) {
+                val cur = readReply.bytes.u32(0)
+                val next = if (prop == Prop.VERSION_DF24) {
+                    (cur and 0xFFFF_0000u) or 0x0000_00FFu
+                } else {
+                    0x0000_00FFu
+                }
+                val setReply = channel.transact(Op.SET_PROP, listOf(prop), u32Bytes(next), timeoutMs = 5_000)
+                onTrace("bump_0x${prop.toString(16)}=${next.toString(16)}->0x${setReply.code.toString(16)}")
+            }
+        }
+    }
+
+    private suspend fun setupLegacyRemoteOnly() = coroutineScope {
         val aux = openAuxTransport ?: return@coroutineScope
         val remoteReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(5), timeoutMs = 30_000)
         onTrace("set_df01_5=0x${remoteReply.code.toString(16)}")
 
         if (remoteReply.code == PTP_OK) {
-            echoProps(listOf(Prop.VERSION_DF24))
+            val df24Set = channel.transact(Op.SET_PROP, listOf(Prop.VERSION_DF24), u32Bytes(0x0002_00FFu), timeoutMs = 5_000)
+            onTrace("set_df24_ff=0x${df24Set.code.toString(16)}")
             val info902b = channel.transact(Op.FUJI_REMOTE_DEVICE_INFO, timeoutMs = 10_000)
             onTrace("902b=0x${info902b.code.toString(16)},len=${info902b.bytes.size}")
 
@@ -158,39 +199,9 @@ class FujiWifiSession(
                 delay(150)
                 val termReply = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(capTxId), timeoutMs = 5_000)
                 onTrace("1018_tx=0x${termReply.code.toString(16)}")
-                if (termReply.code != PTP_OK) {
-                    val term0 = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(0u), timeoutMs = 5_000)
-                    onTrace("1018_0=0x${term0.code.toString(16)}")
-                }
-                val postEvents = runCatching { decodeEvents(get(Prop.EVENTS, timeoutMs = 5_000)) }.getOrNull()
-                if (postEvents != null) {
-                    val summary = postEvents.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
-                    onTrace("post_1018_events=$summary")
-                }
+                closeAuxStreams()
             }
         }
-
-        echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
-
-        for (viewerMode in listOf(2, 10, 6, 8, 3)) {
-            val viewReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(viewerMode), timeoutMs = 5_000)
-            onTrace("set_df01_${viewerMode}=0x${viewReply.code.toString(16)}")
-            if (viewReply.code == PTP_OK) {
-                val st = channel.transact(Op.STORAGE_IDS)
-                onTrace("probe_storage_after_${viewerMode}=0x${st.code.toString(16)},len=${st.bytes.size},hex=${st.bytes.toHex()}")
-                if (st.code == PTP_OK && st.bytes.size > 4) {
-                    closeAuxStreams()
-                    return@coroutineScope
-                }
-                val h = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 5_000)
-                onTrace("probe_handles_after_${viewerMode}=0x${h.code.toString(16)},len=${h.bytes.size}")
-                if (h.code == PTP_OK && h.bytes.size > 4) {
-                    closeAuxStreams()
-                    return@coroutineScope
-                }
-            }
-        }
-        closeAuxStreams()
     }
 
     private suspend fun closeAuxStreams() {
