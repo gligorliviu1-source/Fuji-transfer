@@ -362,7 +362,17 @@ class FujiTransferRepository(
                 } ?: break
 
                 hydrated.add(nextHandle)
-                val info = session.describe(nextHandle)
+                               hydrated.add(nextHandle)
+                val info = try {
+                    session.describe(nextHandle)
+                } catch (pf: ProtocolFailure) {
+                    if (pf.ptpCode == 0x2009) {
+                        diagnostics.log("describe_skip_2009", detail = "handle=$nextHandle")
+                        continue
+                    }
+                    throw pf
+                }
+
                 val cachedExif = mediaCache.getExif("${profileKey}_$nextHandle")
                 val exif = cachedExif ?: if (info.kind == MediaKind.JPEG || (!session.wifi && info.kind == MediaKind.RAF)) {
                     runCatching { session.probeExifAndRecipe(info) }.getOrDefault(FujiExifSummary()).also {
