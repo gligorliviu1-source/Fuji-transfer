@@ -57,8 +57,7 @@ class FujiWifiSession(
                 legacyWifiGallery = true,
                 wifiOriginalKinds = setOf(MediaKind.JPEG, MediaKind.HEIF),
             )
-            onTrace("sending_df01_2")
-            set(Prop.CLIENT_STATE, 2, timeoutMs = 15_000)
+            set(Prop.CLIENT_STATE, 2)
             onTrace("set_df01_2=ok")
         } else {
             val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
@@ -89,11 +88,11 @@ class FujiWifiSession(
                 transactReady(Op.FUJI_UNKNOWN_9054, extensionHandle, maxWaitMs = 1_000)
                 transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
             }
+            val d22b = channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
+            onTrace("get_d22b=0x${d22b.code.toString(16)}")
+            val r9053 = transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
+            onTrace("9053=0x${r9053.code.toString(16)}")
         }
-        val d22b = channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
-        onTrace("get_d22b=0x${d22b.code.toString(16)}")
-        val r9053 = transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
-        onTrace("9053=0x${r9053.code.toString(16)}")
         onTrace("setup_complete")
     }
 
@@ -109,8 +108,8 @@ class FujiWifiSession(
                 val summary = events.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
                 onTrace("events=$summary")
             }
-            events[Prop.OBJECT_COUNT_EVENT]?.let { count ->
-                legacyEventObjectCount = count.toInt()
+            extractEventObjectCount(events)?.let { count ->
+                legacyEventObjectCount = count
             }
             if ((events[Prop.CAMERA_STATE] ?: 0u) != 0u) return
             delay(minOf(300, remaining))
@@ -138,9 +137,7 @@ class FujiWifiSession(
                     }
                     if (combined.isNotEmpty()) return combined.distinct().sorted()
                 }
-                val count = legacyEventObjectCount ?: run {
-                    readEvents()[Prop.OBJECT_COUNT_EVENT]?.toInt()
-                } ?: 0
+                val count = legacyEventObjectCount ?: extractEventObjectCount(readEvents()) ?: 0
                 onTrace("enum_legacy_event_count=$count")
                 return if (count <= 0) emptyList() else (1..count).map { it.toUInt() }
             }
@@ -198,6 +195,10 @@ class FujiWifiSession(
     override suspend fun enterCatalog() {
         if (mode == Mode.CATALOG) return
         invalidateCursor()
+        if (profile.legacyWifiGallery) {
+            mode = Mode.CATALOG
+            return
+        }
         mode = Mode.UNKNOWN
         val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(0))
         if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
@@ -209,6 +210,10 @@ class FujiWifiSession(
     private suspend fun enterOriginal() {
         if (mode == Mode.ORIGINAL) return
         invalidateCursor()
+        if (profile.legacyWifiGallery) {
+            mode = Mode.ORIGINAL
+            return
+        }
         mode = Mode.UNKNOWN
         val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(1))
         if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
@@ -224,11 +229,13 @@ class FujiWifiSession(
         enterCatalog()
         preservingFailure(
             block = {
-                val resizeReply = channel.transact(Op.SET_PROP, listOf(Prop.RESIZE_RATE), u16Bytes(resizeRate))
-                if (resizeReply.code != PTP_PROP_NOT_SUPPORTED) resizeReply.checked()
-                mode = Mode.UNKNOWN
-                val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(1))
-                if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+                if (!profile.legacyWifiGallery) {
+                    val resizeReply = channel.transact(Op.SET_PROP, listOf(Prop.RESIZE_RATE), u16Bytes(resizeRate))
+                    if (resizeReply.code != PTP_PROP_NOT_SUPPORTED) resizeReply.checked()
+                    mode = Mode.UNKNOWN
+                    val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(1))
+                    if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+                }
                 mode = Mode.PREVIEW
                 invalidateCursor()
                 readResizedJpeg(handle)
@@ -261,11 +268,14 @@ class FujiWifiSession(
     private suspend fun readEvents(): Map<Int, UInt> {
         invalidateCursor()
         return decodeEvents(get(Prop.EVENTS)).also { events ->
-            events[Prop.OBJECT_COUNT_EVENT]?.let { count ->
-                legacyEventObjectCount = count.toInt()
+            extractEventObjectCount(events)?.let { count ->
+                legacyEventObjectCount = count
             }
         }
     }
+
+    private fun extractEventObjectCount(events: Map<Int, UInt>): Int? =
+        (events[Prop.OBJECT_COUNT_EVENT] ?: events[0xD222] ?: events[0xD401])?.toInt()
 
     override suspend fun <T> whileReady(block: suspend () -> T): T = coroutineScope {
         val heartbeats = launch {
@@ -293,7 +303,7 @@ class FujiWifiSession(
     }
 
     override suspend fun beforeClose() {
-        if (mode == Mode.CATALOG) return
+        if (mode == Mode.CATALOG || profile.legacyWifiGallery) return
         preservingFailure(
             block = {
                 val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(0), timeoutMs = 2_000)
