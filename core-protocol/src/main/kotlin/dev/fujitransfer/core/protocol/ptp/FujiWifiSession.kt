@@ -6,14 +6,17 @@ import dev.fujitransfer.core.protocol.error.ProtocolFailure
 import dev.fujitransfer.core.protocol.profile.CameraCapabilityProfile
 import dev.fujitransfer.core.protocol.transfer.MediaValidation
 import java.io.ByteArrayOutputStream
-import java.io.Closeable
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,7 +28,7 @@ class FujiWifiSession(
     clock: TimeSource = TimeSource.Monotonic,
     private val reopenTransport: (suspend () -> PtpByteTransport)? = null,
     private val onTrace: (String) -> Unit = {},
-    private val openAuxSocket: (suspend (Int) -> Closeable)? = null,
+    private val openAuxTransport: (suspend (Int) -> PtpByteTransport)? = null,
 ) : FujiCardSession(transport, profile, wifi = true, clock = clock) {
     private enum class Mode { UNKNOWN, CATALOG, ORIGINAL, PREVIEW }
 
@@ -33,7 +36,8 @@ class FujiWifiSession(
     private var preparedHandles = emptySet<UInt>()
     private var legacyEventObjectCount: Int? = null
     private var ackCameraName: String? = null
-    private val auxSockets = mutableListOf<Closeable>()
+    private val auxTransports = mutableListOf<PtpByteTransport>()
+    private val auxJobs = mutableListOf<Job>()
     internal var runHeartbeat: suspend (suspend () -> Unit) -> Unit = { command -> command() }
 
     override suspend fun setup() {
@@ -67,7 +71,7 @@ class FujiWifiSession(
             )
             objectPropsDisabled = true
 
-            if (openAuxSocket != null) {
+            if (openAuxTransport != null) {
                 setupLegacyRemoteToViewer()
             } else {
                 set(Prop.CLIENT_STATE, 2)
@@ -111,8 +115,8 @@ class FujiWifiSession(
         onTrace("setup_complete")
     }
 
-    private suspend fun setupLegacyRemoteToViewer() {
-        val aux = openAuxSocket ?: return
+    private suspend fun setupLegacyRemoteToViewer() = coroutineScope {
+        val aux = openAuxTransport ?: return@coroutineScope
         val remoteReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(5), timeoutMs = 30_000)
         onTrace("set_df01_5=0x${remoteReply.code.toString(16)}")
 
@@ -129,35 +133,65 @@ class FujiWifiSession(
                 for (port in listOf(EVENT_PORT, STREAM_PORT)) {
                     runCatching { aux(port) }
                         .onSuccess { sock ->
-                            auxSockets.add(sock)
+                            auxTransports.add(sock)
                             onTrace("aux_$port=ok")
+                            val drainJob = launch(Dispatchers.IO) {
+                                var totalBytes = 0L
+                                try {
+                                    while (isActive) {
+                                        val chunk = sock.readExact(4096, 1_000)
+                                        if (chunk.isEmpty()) break
+                                        totalBytes += chunk.size
+                                    }
+                                } catch (_: CancellationException) {
+                                } catch (_: Throwable) {
+                                } finally {
+                                    onTrace("aux_${port}_drained=$totalBytes")
+                                }
+                            }
+                            auxJobs.add(drainJob)
                         }
                         .onFailure { err ->
                             onTrace("aux_$port=err:${err.message}")
                         }
                 }
+                delay(150)
                 val termReply = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(capTxId), timeoutMs = 5_000)
                 onTrace("1018_tx=0x${termReply.code.toString(16)}")
                 if (termReply.code != PTP_OK) {
                     val term0 = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(0u), timeoutMs = 5_000)
                     onTrace("1018_0=0x${term0.code.toString(16)}")
                 }
+                closeAuxStreams()
+                val postEvents = runCatching { decodeEvents(get(Prop.EVENTS, timeoutMs = 5_000)) }.getOrNull()
+                if (postEvents != null) {
+                    val summary = postEvents.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
+                    onTrace("post_1018_events=$summary")
+                }
             }
         }
 
         echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
 
-        for (viewerMode in listOf(4, 3)) {
-            val viewReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(viewerMode), timeoutMs = 10_000)
+        for (viewerMode in listOf(4, 3, 2)) {
+            val viewReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(viewerMode), timeoutMs = 15_000)
             onTrace("set_df01_${viewerMode}=0x${viewReply.code.toString(16)}")
             if (viewReply.code == PTP_OK) {
                 val st = channel.transact(Op.STORAGE_IDS)
                 onTrace("probe_storage_after_${viewerMode}=0x${st.code.toString(16)},len=${st.bytes.size},hex=${st.bytes.toHex()}")
                 if (st.code == PTP_OK && st.bytes.size > 4) {
-                    return
+                    return@coroutineScope
                 }
             }
         }
+    }
+
+    private suspend fun closeAuxStreams() {
+        auxJobs.forEach { it.cancel() }
+        auxTransports.forEach { runCatching { it.close() } }
+        auxJobs.forEach { runCatching { it.join() } }
+        auxJobs.clear()
+        auxTransports.clear()
     }
 
     private suspend fun echoProps(props: List<UInt>) {
@@ -435,8 +469,10 @@ class FujiWifiSession(
     }
 
     override suspend fun afterClose() {
-        auxSockets.forEach { runCatching { it.close() } }
-        auxSockets.clear()
+        auxJobs.forEach { it.cancel() }
+        auxTransports.forEach { runCatching { it.close() } }
+        auxJobs.clear()
+        auxTransports.clear()
         initIo { transport.writeAll(leBuffer(8).putInt(8).putInt(-1).array(), 2_000) }
     }
 
