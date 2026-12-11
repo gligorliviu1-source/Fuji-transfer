@@ -8,6 +8,8 @@ import dev.fujitransfer.core.protocol.metadata.FilmSimulation
 import dev.fujitransfer.core.protocol.metadata.FujiExifSummary
 import dev.fujitransfer.core.protocol.metadata.MediaFrameGroup
 import dev.fujitransfer.core.protocol.metadata.MediaPairGrouper
+import dev.fujitransfer.core.protocol.profile.CameraCapabilityProfile
+import dev.fujitransfer.core.protocol.profile.LegacyWifiStrategy
 import dev.fujitransfer.core.protocol.ptp.CameraNetworkConnector
 import dev.fujitransfer.core.protocol.ptp.CameraWifiNetwork
 import dev.fujitransfer.core.protocol.ptp.FujiCardSession
@@ -187,12 +189,11 @@ class FujiTransferRepository(
                 _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_BLE, stageMsg)
                 diagnostics.log("wifi_connect_start", detail = "profile=$profileKey kind=$bleProfileKind attempt=$attempt")
                 try {
-                   val link = FujiWifiLink(
-    bleWorkflow = currentWorkflow,
-    networkConnector = networkConnector,
-    onTrace = { msg -> diagnostics.log("wifi_trace", detail = msg) },
-)
-
+                    val link = FujiWifiLink(
+                        bleWorkflow = currentWorkflow,
+                        networkConnector = networkConnector,
+                        onTrace = { msg -> diagnostics.log("wifi_trace", detail = msg) },
+                    )
                     link.useSession { wifiSession ->
                         db.cameraProfiles().upsert(
                             CameraProfileEntity(
@@ -238,18 +239,19 @@ class FujiTransferRepository(
     fun connectDirectWifi(
         profileKey: String = "wifi:direct",
         displayName: String = "Fujifilm Wi-Fi",
+        strategy: LegacyWifiStrategy = LegacyWifiStrategy.AUTO,
         openDirectNetwork: suspend () -> CameraWifiNetwork,
     ) {
         disconnect()
         sessionJob = scope.launch {
             _connectionState.value = ConnectionState.Connecting(TransportKind.WIFI_DIRECT, "Connecting to 192.168.0.1")
-            diagnostics.log("wifi_direct_start", detail = "profile=$profileKey")
+            diagnostics.log("wifi_direct_start", detail = "profile=$profileKey strategy=$strategy")
             try {
                 val link = FujiWifiDirectLink(
-    openDirectNetwork = openDirectNetwork,
-    onTrace = { msg -> diagnostics.log("wifi_trace", detail = msg) },
-)
-
+                    openDirectNetwork = openDirectNetwork,
+                    profile = CameraCapabilityProfile(legacyWifiStrategy = strategy),
+                    onTrace = { msg -> diagnostics.log("wifi_trace", detail = msg) },
+                )
                 link.useSession { wifiSession ->
                     db.cameraProfiles().upsert(
                         CameraProfileEntity(
@@ -362,7 +364,6 @@ class FujiTransferRepository(
                 } ?: break
 
                 hydrated.add(nextHandle)
-                               hydrated.add(nextHandle)
                 val info = try {
                     session.describe(nextHandle)
                 } catch (pf: ProtocolFailure) {
@@ -372,7 +373,6 @@ class FujiTransferRepository(
                     }
                     throw pf
                 }
-
                 val cachedExif = mediaCache.getExif("${profileKey}_$nextHandle")
                 val exif = cachedExif ?: if (info.kind == MediaKind.JPEG || (!session.wifi && info.kind == MediaKind.RAF)) {
                     runCatching { session.probeExifAndRecipe(info) }.getOrDefault(FujiExifSummary()).also {
