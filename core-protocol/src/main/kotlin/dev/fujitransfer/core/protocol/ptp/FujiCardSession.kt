@@ -31,7 +31,7 @@ abstract class FujiCardSession(
     private var opened = false
     private var closed = false
     private var primedHandle: UInt? = null
-    private var objectPropsDisabled = initialProfile.disableObjectProps
+    protected var objectPropsDisabled = initialProfile.disableObjectProps
     private var datePropDisabled = false
 
     var deviceInfo: PtpDeviceInfo? = null
