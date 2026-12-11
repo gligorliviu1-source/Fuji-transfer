@@ -195,30 +195,31 @@ class FujiWifiSession(
     override suspend fun enterCatalog() {
         if (mode == Mode.CATALOG) return
         invalidateCursor()
-        if (profile.legacyWifiGallery) {
-            mode = Mode.CATALOG
-            return
-        }
+        val wasUnknown = (mode == Mode.UNKNOWN)
         mode = Mode.UNKNOWN
-        val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(0))
-        if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
-        val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(0))
-        if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
+        if (!profile.legacyWifiGallery) {
+            val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(0))
+            if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+        }
+        if (!profile.legacyWifiGallery || !wasUnknown) {
+            val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(0))
+            if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
+        }
         mode = Mode.CATALOG
     }
 
     private suspend fun enterOriginal() {
         if (mode == Mode.ORIGINAL) return
         invalidateCursor()
-        if (profile.legacyWifiGallery) {
-            mode = Mode.ORIGINAL
-            return
-        }
         mode = Mode.UNKNOWN
+        onTrace("enter_original_d227")
         val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(1))
+        onTrace("set_d227_1=0x${realReply.code.toString(16)}")
         if (realReply.code != PTP_PROP_NOT_SUPPORTED) realReply.checked()
-        val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(2))
-        if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+        if (!profile.legacyWifiGallery) {
+            val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(2))
+            if (compReply.code != PTP_PROP_NOT_SUPPORTED) compReply.checked()
+        }
         mode = Mode.ORIGINAL
     }
 
