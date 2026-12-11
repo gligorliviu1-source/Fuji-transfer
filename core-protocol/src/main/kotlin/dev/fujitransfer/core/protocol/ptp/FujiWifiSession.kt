@@ -41,26 +41,48 @@ class FujiWifiSession(
         waitForApproval()
         onTrace("approval_ok")
 
+        var df24Bytes: ByteArray? = null
         for (prop in listOf(Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF21, Prop.VERSION_DF24)) {
             val r = channel.transact(Op.GET_PROP, listOf(prop))
+            if (prop == Prop.VERSION_DF24 && r.code == PTP_OK && r.bytes.size in 1..4) {
+                df24Bytes = r.bytes
+            }
             onTrace("get_0x${prop.toString(16)}=code=0x${r.code.toString(16)},hex=${r.bytes.toHex()}")
         }
-        val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
-        onTrace("set_df01_20=0x${stateReply.code.toString(16)}")
-        if (stateReply.code != PTP_OK) {
-            set(Prop.CLIENT_STATE, 2)
-            onTrace("set_df01_2=ok")
-        }
 
+        // Probe DF28 BEFORE setting DF01: newer XApp bodies return a 1..4 byte u32;
+        // older Camera Remote bodies (e.g. X-T2) return 0 bytes or 0x200A.
         val df28Reply = channel.transact(Op.GET_PROP, listOf(Prop.VIEW_VERSION))
         onTrace("get_df28=code=0x${df28Reply.code.toString(16)},hex=${df28Reply.bytes.toHex()}")
-        if (df28Reply.code == PTP_OK && df28Reply.bytes.size in 1..4) {
+        val hasViewVersion = df28Reply.code == PTP_OK && df28Reply.bytes.size in 1..4
+
+        if (!hasViewVersion) {
+            profile = profile.copy(
+                legacyWifiGallery = true,
+                wifiOriginalKinds = setOf(MediaKind.JPEG, MediaKind.HEIF),
+            )
+            if (df24Bytes != null) {
+                val df24Set = channel.transact(Op.SET_PROP, listOf(Prop.VERSION_DF24), df24Bytes)
+                onTrace("set_df24=0x${df24Set.code.toString(16)}")
+            }
+            set(Prop.CLIENT_STATE, 2)
+            onTrace("set_df01_2=ok")
+        } else {
+            val stateReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(20))
+            onTrace("set_df01_20=0x${stateReply.code.toString(16)}")
+            if (stateReply.code != PTP_OK) {
+                set(Prop.CLIENT_STATE, 2)
+                onTrace("set_df01_2=ok")
+            }
             setProperty(Prop.VIEW_VERSION) { df28Reply.bytes }
             onTrace("set_df28=ok")
         }
 
         enterCatalog()
+        onTrace("enter_catalog=ok")
+
         val storagesReply = channel.transact(Op.STORAGE_IDS)
+        onTrace("storage_ids=0x${storagesReply.code.toString(16)},len=${storagesReply.bytes.size}")
         if (storagesReply.code == PTP_OK && storagesReply.bytes.size >= 4) {
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
         }
@@ -75,8 +97,10 @@ class FujiWifiSession(
                 transactReady(Op.FUJI_UNKNOWN_9055, extensionHandle, maxWaitMs = 500)
             }
         }
-        channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
-        transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
+        val d22b = channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B))
+        onTrace("get_d22b=0x${d22b.code.toString(16)}")
+        val r9053 = transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 3_000)
+        onTrace("9053=0x${r9053.code.toString(16)}")
         onTrace("setup_complete")
     }
 
@@ -97,8 +121,10 @@ class FujiWifiSession(
     override suspend fun enumerate(): List<UInt> {
         val countReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_COUNT), maxWaitMs = 1_500)
         val handlesReply = transactReady(Op.GET_PROP, listOf(Prop.OBJECT_HANDLES), maxWaitMs = 1_500)
+        onTrace("enum_props count=0x${countReply.code.toString(16)} handles=0x${handlesReply.code.toString(16)}")
         if (handlesReply.code != PTP_OK) {
             val std = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 10_000)
+            onTrace("enum_std=0x${std.code.toString(16)},len=${std.bytes.size}")
             if (std.code == PTP_OK) {
                 return if (std.bytes.isEmpty()) emptyList() else decodeHandles(std.bytes).sorted()
             }
@@ -116,6 +142,7 @@ class FujiWifiSession(
                 val count = legacyEventObjectCount ?: run {
                     readEvents()[Prop.OBJECT_COUNT_EVENT]?.toInt()
                 } ?: 0
+                onTrace("enum_legacy_event_count=$count")
                 return if (count <= 0) emptyList() else (1..count).map { it.toUInt() }
             }
             std.checked()
@@ -374,7 +401,12 @@ class FujiWifiSession(
                 )
             }
             val markerMatches = body.size >= 20 && body.copyOfRange(4, 20).contentEquals(RESPONDER_MARKER)
-            onTrace("init_ack len=$length markerMatch=$markerMatches guid=${body.copyOfRange(4, minOf(20, body.size)).toHex()}")
+            val ackName = if (body.size > 20) {
+                String(body, 20, body.size - 20, Charsets.UTF_16LE).substringBefore('\u0000').trim()
+            } else {
+                ""
+            }
+            onTrace("init_ack len=$length name=$ackName markerMatch=$markerMatches")
             return
         }
         if (type == 5u && length in 12u..64u) {
