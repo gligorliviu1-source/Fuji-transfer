@@ -31,6 +31,10 @@ object Op {
     const val SET_PROP = 0x1016
     const val GET_PARTIAL_OBJECT = 0x101B
     const val GET_OBJECT_PROP_VALUE = 0x9803
+    const val TERMINATE_OPEN_CAPTURE = 0x1018
+    const val INITIATE_OPEN_CAPTURE = 0x101C
+    const val FUJI_REMOTE_DEVICE_INFO = 0x902B
+
 
     // Fujifilm Wi-Fi gallery setup opcodes
     const val FUJI_UNKNOWN_9050 = 0x9050
