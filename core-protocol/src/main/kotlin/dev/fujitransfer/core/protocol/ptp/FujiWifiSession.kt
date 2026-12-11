@@ -162,7 +162,6 @@ class FujiWifiSession(
                     val term0 = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(0u), timeoutMs = 5_000)
                     onTrace("1018_0=0x${term0.code.toString(16)}")
                 }
-                closeAuxStreams()
                 val postEvents = runCatching { decodeEvents(get(Prop.EVENTS, timeoutMs = 5_000)) }.getOrNull()
                 if (postEvents != null) {
                     val summary = postEvents.entries.joinToString(",") { "0x${it.key.toString(16)}=${it.value}" }
@@ -170,6 +169,30 @@ class FujiWifiSession(
                 }
             }
         }
+
+        echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
+
+        for (viewerMode in listOf(2, 10, 6, 8, 3)) {
+            val viewReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(viewerMode), timeoutMs = 5_000)
+            onTrace("set_df01_${viewerMode}=0x${viewReply.code.toString(16)}")
+            if (viewReply.code == PTP_OK) {
+                val st = channel.transact(Op.STORAGE_IDS)
+                onTrace("probe_storage_after_${viewerMode}=0x${st.code.toString(16)},len=${st.bytes.size},hex=${st.bytes.toHex()}")
+                if (st.code == PTP_OK && st.bytes.size > 4) {
+                    closeAuxStreams()
+                    return@coroutineScope
+                }
+                val h = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 5_000)
+                onTrace("probe_handles_after_${viewerMode}=0x${h.code.toString(16)},len=${h.bytes.size}")
+                if (h.code == PTP_OK && h.bytes.size > 4) {
+                    closeAuxStreams()
+                    return@coroutineScope
+                }
+            }
+        }
+        closeAuxStreams()
+    }
+
 
         echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
 
