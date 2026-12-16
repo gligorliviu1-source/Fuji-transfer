@@ -75,7 +75,7 @@ abstract class FujiCardSession(
         primedHandle = null
     }
 
-    protected suspend fun openOnWire(transactionStart: UInt = 1u) {
+    protected suspend fun openOnWire(transactionStart: UInt = 1u, fetchDeviceInfo: Boolean = true) {
         channel.resetTransactions(transactionStart)
         val first = channel.transact(Op.OPEN_SESSION, listOf(1u), timeoutMs = 5_000)
         if (first.code == PTP_SESSION_ALREADY_OPEN) {
@@ -85,12 +85,14 @@ abstract class FujiCardSession(
         } else {
             first.checked()
         }
-        val infoReply = channel.transact(Op.GET_DEVICE_INFO, timeoutMs = 5_000)
-        if (infoReply.code == PTP_OK && infoReply.bytes.isNotEmpty()) {
-            deviceInfo = runCatching { parseDeviceInfo(infoReply.bytes) }.getOrNull()
-            profile = CameraModelRegistry.resolve(deviceInfo, profile)
-            if (profile.disableObjectProps) {
-                objectPropsDisabled = true
+        if (fetchDeviceInfo) {
+            val infoReply = channel.transact(Op.GET_DEVICE_INFO, timeoutMs = 5_000)
+            if (infoReply.code == PTP_OK && infoReply.bytes.isNotEmpty()) {
+                deviceInfo = runCatching { parseDeviceInfo(infoReply.bytes) }.getOrNull()
+                profile = CameraModelRegistry.resolve(deviceInfo, profile)
+                if (profile.disableObjectProps) {
+                    objectPropsDisabled = true
+                }
             }
         }
     }
