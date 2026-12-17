@@ -51,14 +51,13 @@ class FujiWifiSession(
             deviceInfo = PtpDeviceInfo("FUJIFILM", ackCameraName!!, "", "")
         }
         onTrace("device=${deviceInfo?.model ?: "unknown"} fw=${deviceInfo?.deviceVersion ?: "unknown"}")
+        waitForApproval()
+        onTrace("approval_ok")
 
         if (strategy != LegacyWifiStrategy.AUTO) {
             setupLegacyStrategy(strategy)
             return
         }
-
-        waitForApproval()
-        onTrace("approval_ok")
 
         for (prop in listOf(Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF21, Prop.VERSION_DF24)) {
             val r = channel.transact(Op.GET_PROP, listOf(prop))
@@ -128,31 +127,25 @@ class FujiWifiSession(
 
         when (strategy) {
             LegacyWifiStrategy.MODE_3 -> {
-                val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 15_000)
+                val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 10_000)
                 onTrace("direct_df01_3=0x${r.code.toString(16)}")
-                waitForApproval()
-                onTrace("approval_ok")
                 echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25))
             }
             LegacyWifiStrategy.MODE_4 -> {
-                val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(1), timeoutMs = 15_000)
-                onTrace("direct_df01_1=0x${r.code.toString(16)}")
-                waitForApproval()
-                onTrace("approval_ok")
-                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25))
+                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF24))
+                val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 10_000)
+                onTrace("echo_then_df01_3=0x${r.code.toString(16)}")
             }
             LegacyWifiStrategy.MODE_5_REMOTE -> {
-                runRemoteHandshake(switchToViewer3 = false)
+                runRemoteHandshake(keepAuxOpenForSwitch = true)
             }
             LegacyWifiStrategy.MODE_2_BUMP -> {
-                runRemoteHandshake(switchToViewer3 = true)
+                runRemoteHandshake(keepAuxOpenForSwitch = false)
             }
             LegacyWifiStrategy.MODE_6 -> {
-                waitForApproval()
-                onTrace("approval_ok")
-                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF24))
-                val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(2), timeoutMs = 10_000)
-                onTrace("after_echo_df01_2=0x${r.code.toString(16)}")
+                val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(6), timeoutMs = 10_000)
+                onTrace("direct_df01_6=0x${r.code.toString(16)}")
+                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25))
             }
             LegacyWifiStrategy.AUTO -> Unit
         }
@@ -168,12 +161,10 @@ class FujiWifiSession(
         onTrace("setup_complete")
     }
 
-    private suspend fun runRemoteHandshake(switchToViewer3: Boolean) = coroutineScope {
+    private suspend fun runRemoteHandshake(keepAuxOpenForSwitch: Boolean) = coroutineScope {
         val aux = openAuxTransport ?: return@coroutineScope
         val remoteReply = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(5), timeoutMs = 30_000)
         onTrace("set_df01_5=0x${remoteReply.code.toString(16)}")
-        waitForApproval()
-        onTrace("approval_ok")
 
         if (remoteReply.code == PTP_OK) {
             echoProps(listOf(Prop.VERSION_DF24))
@@ -213,14 +204,26 @@ class FujiWifiSession(
                 delay(150)
                 val termReply = channel.transact(Op.TERMINATE_OPEN_CAPTURE, listOf(capTxId), timeoutMs = 5_000)
                 onTrace("1018_tx=0x${termReply.code.toString(16)}")
-                closeAuxStreams()
+                if (!keepAuxOpenForSwitch) {
+                    closeAuxStreams()
+                }
             }
 
-            if (switchToViewer3) {
-                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
-                val r3 = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 6_000)
-                onTrace("remote_to_df01_3=0x${r3.code.toString(16)}")
+            if (keepAuxOpenForSwitch) {
+                val st5 = channel.transact(Op.STORAGE_IDS, timeoutMs = 5_000)
+                onTrace("mode5_storage=0x${st5.code.toString(16)},len=${st5.bytes.size},hex=${st5.bytes.toHex()}")
+                val h5 = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 5_000)
+                onTrace("mode5_handles=0x${h5.code.toString(16)},len=${h5.bytes.size}")
+                if (h5.code == PTP_OK && h5.bytes.size > 4) {
+                    closeAuxStreams()
+                    return@coroutineScope
+                }
             }
+
+            echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25))
+            val r3 = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 8_000)
+            onTrace("remote_to_df01_3=0x${r3.code.toString(16)}")
+            closeAuxStreams()
         }
     }
 
