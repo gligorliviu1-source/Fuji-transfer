@@ -23,18 +23,19 @@ object Op {
     const val OPEN_SESSION = 0x1002
     const val CLOSE_SESSION = 0x1003
     const val STORAGE_IDS = 0x1004
+    const val GET_STORAGE_INFO = 0x1005
+    const val GET_NUM_OBJECTS = 0x1006
     const val OBJECT_HANDLES = 0x1007
     const val OBJECT_INFO = 0x1008
     const val GET_OBJECT = 0x1009
     const val GET_THUMB = 0x100A
     const val GET_PROP = 0x1015
     const val SET_PROP = 0x1016
-    const val GET_PARTIAL_OBJECT = 0x101B
-    const val GET_OBJECT_PROP_VALUE = 0x9803
     const val TERMINATE_OPEN_CAPTURE = 0x1018
+    const val GET_PARTIAL_OBJECT = 0x101B
     const val INITIATE_OPEN_CAPTURE = 0x101C
+    const val GET_OBJECT_PROP_VALUE = 0x9803
     const val FUJI_REMOTE_DEVICE_INFO = 0x902B
-
 
     // Fujifilm Wi-Fi gallery setup opcodes
     const val FUJI_UNKNOWN_9050 = 0x9050
@@ -49,7 +50,6 @@ object Prop {
     const val DATE_CREATED = 0xDC08u
 
     const val EVENTS = 0xD212u
-    const val OBJECT_COUNT_EVENT = 0xD222
     const val COMPRESSION = 0xD226u
     const val REAL_SIZE = 0xD227u
     const val UNKNOWN_D22B = 0xD22Bu
@@ -57,6 +57,7 @@ object Prop {
     const val CHUNK_HINT = 0xD235u
     const val OBJECT_COUNT = 0xD620u
     const val OBJECT_HANDLES = 0xD621u
+    const val OBJECT_COUNT_EVENT = 0xD401
 
     const val CAMERA_STATE = 0xDF00
     const val CLIENT_STATE = 0xDF01u
@@ -77,7 +78,7 @@ enum class MediaKind(val extension: String, val mimeType: String) {
     companion object {
         fun fromFilename(name: String): MediaKind? {
             val dot = name.lastIndexOf('.')
-            if (dot < 0 || dot == name.lastIndex) return null
+            if (dot < 0 || dot == name.length - 1) return null
             return when (name.substring(dot + 1).uppercase()) {
                 "JPG", "JPEG" -> JPEG
                 "RAF" -> RAF
@@ -216,7 +217,6 @@ fun parseDeviceInfo(bytes: ByteArray): PtpDeviceInfo {
     val (model, p4) = if (pos < bytes.size) bytes.ptpString(pos) else ("" to pos); pos = p4
     val (devVersion, p5) = if (pos < bytes.size) bytes.ptpString(pos) else (version to pos); pos = p5
     val (serial, _) = if (pos < bytes.size) bytes.ptpString(pos) else ("" to pos)
-    // Suppress unused local warnings explicitly
     events.size
     captureFormats.size
     imageFormats.size
