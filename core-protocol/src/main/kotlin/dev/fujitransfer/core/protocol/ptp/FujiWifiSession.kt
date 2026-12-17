@@ -132,9 +132,9 @@ class FujiWifiSession(
                 echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25))
             }
             LegacyWifiStrategy.MODE_4 -> {
-                echoProps(listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF25, Prop.VERSION_DF24))
                 val r = channel.transact(Op.SET_PROP, listOf(Prop.CLIENT_STATE), u16Bytes(3), timeoutMs = 10_000)
-                onTrace("echo_then_df01_3=0x${r.code.toString(16)}")
+                onTrace("direct_df01_3=0x${r.code.toString(16)}")
+                bumpLegacyVersions()
             }
             LegacyWifiStrategy.MODE_5_REMOTE -> {
                 runRemoteHandshake(keepAuxOpenForSwitch = true)
@@ -150,15 +150,44 @@ class FujiWifiSession(
             LegacyWifiStrategy.AUTO -> Unit
         }
 
-        enterCatalog()
-        onTrace("enter_catalog=ok")
+        val compReply = channel.transact(Op.SET_PROP, listOf(Prop.COMPRESSION), u16Bytes(0), timeoutMs = 3_000)
+        onTrace("set_d226_0=0x${compReply.code.toString(16)}")
+        val realReply = channel.transact(Op.SET_PROP, listOf(Prop.REAL_SIZE), u16Bytes(0), timeoutMs = 3_000)
+        onTrace("set_d227_0=0x${realReply.code.toString(16)}")
+        mode = Mode.CATALOG
 
-        val storagesReply = channel.transact(Op.STORAGE_IDS)
+        val storagesReply = channel.transact(Op.STORAGE_IDS, timeoutMs = 5_000)
         onTrace("storage_ids=0x${storagesReply.code.toString(16)},len=${storagesReply.bytes.size},hex=${storagesReply.bytes.toHex()}")
         if (storagesReply.code == PTP_OK && storagesReply.bytes.size >= 4) {
             storageIds = runCatching { decodeStorageIds(storagesReply.bytes) }.getOrDefault(emptyList())
         }
+
+        if (storageIds.isNotEmpty()) {
+            val extHandle = listOf(storageIds.first())
+            val r9054 = runCatching { transactReady(Op.FUJI_UNKNOWN_9054, extHandle, maxWaitMs = 1_500) }.getOrNull()
+            onTrace("9054=0x${r9054?.code?.toString(16) ?: "timeout"}")
+            val r9055 = runCatching { transactReady(Op.FUJI_UNKNOWN_9055, extHandle, maxWaitMs = 1_500) }.getOrNull()
+            onTrace("9055=0x${r9055?.code?.toString(16) ?: "timeout"}")
+            val r9050 = runCatching { transactReady(Op.FUJI_UNKNOWN_9050, emptyList(), maxWaitMs = 2_000) }.getOrNull()
+            onTrace("9050=0x${r9050?.code?.toString(16) ?: "timeout"}")
+            val d22b = runCatching { channel.transact(Op.GET_PROP, listOf(Prop.UNKNOWN_D22B), timeoutMs = 2_000) }.getOrNull()
+            onTrace("get_d22b=0x${d22b?.code?.toString(16) ?: "timeout"},hex=${d22b?.bytes?.toHex().orEmpty()}")
+            val r9053 = runCatching { transactReady(Op.FUJI_UNKNOWN_9053, listOf(0u, 30_000u), maxWaitMs = 2_000) }.getOrNull()
+            onTrace("9053=0x${r9053?.code?.toString(16) ?: "timeout"}")
+        }
         onTrace("setup_complete")
+    }
+
+    private suspend fun bumpLegacyVersions() {
+        for (prop in listOf(Prop.VERSION_DF21, Prop.VERSION_DF22, Prop.VERSION_DF24, Prop.VERSION_DF25)) {
+            val readReply = channel.transact(Op.GET_PROP, listOf(prop), timeoutMs = 5_000)
+            if (readReply.code == PTP_OK && readReply.bytes.size == 4) {
+                val cur = readReply.bytes.u32(0)
+                val next = if (prop == Prop.VERSION_DF24) (cur and 0xFFFF_0000u) or 0x0000_00FFu else 0x0000_00FFu
+                val setReply = channel.transact(Op.SET_PROP, listOf(prop), u32Bytes(next), timeoutMs = 5_000)
+                onTrace("bump_0x${prop.toString(16)}=${next.toString(16)}->0x${setReply.code.toString(16)}")
+            }
+        }
     }
 
     private suspend fun runRemoteHandshake(keepAuxOpenForSwitch: Boolean) = coroutineScope {
@@ -206,17 +235,6 @@ class FujiWifiSession(
                 onTrace("1018_tx=0x${termReply.code.toString(16)}")
                 if (!keepAuxOpenForSwitch) {
                     closeAuxStreams()
-                }
-            }
-
-            if (keepAuxOpenForSwitch) {
-                val st5 = channel.transact(Op.STORAGE_IDS, timeoutMs = 5_000)
-                onTrace("mode5_storage=0x${st5.code.toString(16)},len=${st5.bytes.size},hex=${st5.bytes.toHex()}")
-                val h5 = channel.transact(Op.OBJECT_HANDLES, listOf(0xFFFF_FFFFu, 0u, 0u), timeoutMs = 5_000)
-                onTrace("mode5_handles=0x${h5.code.toString(16)},len=${h5.bytes.size}")
-                if (h5.code == PTP_OK && h5.bytes.size > 4) {
-                    closeAuxStreams()
-                    return@coroutineScope
                 }
             }
 
@@ -309,8 +327,31 @@ class FujiWifiSession(
             val combined = mutableListOf<UInt>()
             for (id in storageIds) {
                 val slotReply = channel.transact(Op.OBJECT_HANDLES, listOf(id, 0u, 0u), timeoutMs = 10_000)
+                onTrace("enum_slot_0=0x${slotReply.code.toString(16)},len=${slotReply.bytes.size}")
                 if (slotReply.code == PTP_OK && slotReply.bytes.size >= 4) {
                     combined.addAll(decodeHandles(slotReply.bytes))
+                }
+                if (combined.isEmpty()) {
+                    val rootReply = channel.transact(Op.OBJECT_HANDLES, listOf(id, 0u, 0xFFFF_FFFFu), timeoutMs = 10_000)
+                    onTrace("enum_slot_root=0x${rootReply.code.toString(16)},len=${rootReply.bytes.size},hex=${rootReply.bytes.toHex()}")
+                    if (rootReply.code == PTP_OK && rootReply.bytes.size >= 4) {
+                        val roots = decodeHandles(rootReply.bytes)
+                        val queue = ArrayDeque(roots)
+                        val seen = HashSet<UInt>()
+                        while (queue.isNotEmpty()) {
+                            val h = queue.removeFirst()
+                            if (!seen.add(h)) continue
+                            val info = runCatching { objectInfo(h) }.getOrNull()
+                            if (info?.isFolder == true) {
+                                val children = channel.transact(Op.OBJECT_HANDLES, listOf(id, 0u, h), timeoutMs = 10_000)
+                                if (children.code == PTP_OK && children.bytes.size >= 4) {
+                                    queue.addAll(decodeHandles(children.bytes))
+                                }
+                            } else if (info != null) {
+                                combined.add(h)
+                            }
+                        }
+                    }
                 }
             }
             if (combined.isNotEmpty()) return combined.distinct().sorted()
@@ -330,16 +371,8 @@ class FujiWifiSession(
                 return if (rN.code == PTP_OK) {
                     (1..eventCount).map { it.toUInt() }
                 } else {
-                    val r0 = channel.transact(Op.OBJECT_INFO, listOf(0u), timeoutMs = 5_000)
-                    onTrace("probe_info h0=0x${r0.code.toString(16)}")
-                    if (r0.code == PTP_OK) (0 until eventCount).map { it.toUInt() }
-                    else (1..eventCount).map { it.toUInt() }
+                    (1..eventCount).map { it.toUInt() }
                 }
-            }
-            val r0 = channel.transact(Op.OBJECT_INFO, listOf(0u), timeoutMs = 5_000)
-            onTrace("probe_info h0=0x${r0.code.toString(16)}")
-            if (r0.code == PTP_OK) {
-                return (0 until eventCount).map { it.toUInt() }
             }
             return emptyList()
         }
