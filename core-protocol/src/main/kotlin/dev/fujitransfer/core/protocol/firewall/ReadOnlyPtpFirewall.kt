@@ -71,6 +71,8 @@ class ReadOnlyPtpFirewall {
             Op.OPEN_SESSION,
             Op.CLOSE_SESSION,
             Op.STORAGE_IDS,
+            Op.GET_STORAGE_INFO,
+            Op.GET_NUM_OBJECTS,
             Op.OBJECT_HANDLES,
             Op.OBJECT_INFO,
             Op.GET_OBJECT,
